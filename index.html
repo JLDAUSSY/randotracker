@@ -58,7 +58,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1457919469523324" crossorigin="anonymous"></script>
 
   <!-- Custom Styles with Cache-Busting v120 -->
-  <link rel="stylesheet" href="styles.css?v=134" />
+  <link rel="stylesheet" href="styles.css?v=135" />
   <style>
     html, body {
       background-color: #020617 !important;
@@ -540,6 +540,24 @@
 
       <div id="users-list-container" class="p-4 sm:p-5 space-y-4">
         <!-- Injected via JavaScript -->
+      </div>
+
+      <!-- Fil des Messages & Alertes du Groupe -->
+      <div class="p-3.5 bg-slate-950/80 text-xs font-black text-slate-400 uppercase tracking-wider flex items-center justify-between border-t-2 border-slate-800">
+        <span class="flex items-center gap-1.5 text-amber-400">
+          <i data-lucide="message-square" class="w-4 h-4"></i>
+          <span>Messages & Alertes du Groupe</span>
+        </span>
+        <div class="flex items-center gap-2">
+          <span class="text-[11px] text-slate-400 font-bold" id="announcements-count-badge">0 message</span>
+          <button type="button" onclick="clearAnnouncementHistory()" class="text-[10px] text-slate-500 hover:text-slate-300 font-semibold px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 transition" title="Effacer l'historique">
+            Effacer
+          </button>
+        </div>
+      </div>
+
+      <div id="group-messages-container" class="p-4 sm:p-5 space-y-3">
+        <!-- Injected via JavaScript renderAnnouncementHistory() -->
       </div>
     </div>
   </aside>
@@ -1657,6 +1675,14 @@
             <span class="text-xl">🏁</span>
             <span>Direction l'arrivée</span>
           </button>
+          <button type="button" class="preset-msg-btn text-left p-3 rounded-2xl bg-slate-800/90 hover:bg-emerald-600/30 border-2 border-slate-700 hover:border-emerald-500/80 text-white font-bold text-xs sm:text-sm flex items-center gap-2.5 transition active:scale-95" data-preset="🏁 Randonnée terminée / Bien arrivés aux voitures !">
+            <span class="text-xl">🏁</span>
+            <span>Randonnée terminée / Arrivés !</span>
+          </button>
+          <button type="button" class="preset-msg-btn text-left p-3 rounded-2xl bg-slate-800/90 hover:bg-emerald-600/30 border-2 border-slate-700 hover:border-emerald-500/80 text-white font-bold text-xs sm:text-sm flex items-center gap-2.5 transition active:scale-95" data-preset="🚗 Arrivé au parking / Bien rentré !">
+            <span class="text-xl">🚗</span>
+            <span>Arrivé au parking / Bien rentré</span>
+          </button>
         </div>
       </div>
 
@@ -2352,6 +2378,6 @@
   </div>
 
   <!-- Main Application Script with Cache-Busting v130 -->
-  <script src="app.js?v=134"></script>
+  <script src="app.js?v=135"></script>
 </body>
 </html>

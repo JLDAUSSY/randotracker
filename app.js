@@ -5717,6 +5717,7 @@ function renderUsersList() {
   }).join('');
 
   lucide.createIcons();
+  renderAnnouncementHistory();
 }
 
 function centerOnUser(userId) {
@@ -7196,6 +7197,9 @@ function initMqttSync() {
               tracks: state.tracks
             });
           }
+
+          // 4. Vider et expédier les messages prioritaires en attente (annonces, SOS)
+          flushPendingMqttMessages();
         }
       });
     });
@@ -7235,6 +7239,24 @@ function initMqttSync() {
   }
 }
 
+let pendingMqttQueue = [];
+
+function flushPendingMqttMessages() {
+  if (!mqttClient || !mqttClient.connected) return;
+  if (!pendingMqttQueue || pendingMqttQueue.length === 0) return;
+  console.log(`[MQTT Queue] Expédition de ${pendingMqttQueue.length} message(s) prioritaire(s) en attente...`);
+  while (pendingMqttQueue.length > 0) {
+    const item = pendingMqttQueue.shift();
+    try {
+      mqttClient.publish(item.topic, item.msgStr, { qos: item.qos || 1 });
+      console.log('[MQTT Queue] Message expédié:', item.topic);
+    } catch (e) {
+      console.warn('[MQTT Queue] Erreur envoi différé:', e);
+      break;
+    }
+  }
+}
+
 function publishMessage(payload) {
   try {
     payload.senderId = state.myUser.id;
@@ -7242,12 +7264,20 @@ function publishMessage(payload) {
     payload.timestamp = payload.timestamp || Date.now();
 
     const msgStr = JSON.stringify(payload);
+    const sanitizedRoom = (state.roomCode || 'RANDO-2026').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const topic = `randotracker/v1/rooms/${sanitizedRoom}/events`;
+    const isPriority = (payload.type === 'broadcast_announcement' || payload.type === 'group_sos_alert' || payload.type === 'sync_tracks' || payload.type === 'user_left');
+    const qos = isPriority ? 1 : 0;
 
     if (mqttClient && mqttClient.connected) {
-      const sanitizedRoom = state.roomCode.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const topic = `randotracker/v1/rooms/${sanitizedRoom}/events`;
-      const qos = (payload.type === 'broadcast_announcement' || payload.type === 'group_sos_alert' || payload.type === 'sync_tracks' || payload.type === 'user_left') ? 1 : 0;
       mqttClient.publish(topic, msgStr, { qos: qos });
+    } else if (isPriority) {
+      pendingMqttQueue.push({ topic, msgStr, qos });
+      if (pendingMqttQueue.length > 20) pendingMqttQueue.shift();
+      console.warn('[PublishMessage] MQTT déconnecté. Message prioritaire mis en file d\'attente:', payload.type);
+      if (!mqttClient || mqttClient.disconnected) {
+        try { initMqttSync(); } catch(e) {}
+      }
     }
 
     if (state.broadcastChannel) {
@@ -7707,9 +7737,30 @@ function sendAnnouncement(text) {
     state.lastAnnouncementCoords = null;
   }
 
+  const isConnected = mqttClient && mqttClient.connected;
   publishMessage(payload);
   closeAnnouncementModal();
-  showToast(`📢 Message diffusé au groupe !`, 'success');
+
+  if (isConnected) {
+    showToast(`📢 Message diffusé au groupe !`, 'success');
+  } else {
+    showToast(`📡 Message mis en file d'attente (envoi dès reconnexion)...`, 'info');
+  }
+
+  // Enregistrer également dans l'historique local du salon
+  addAnnouncementToHistory({
+    id: 'ann_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+    author: state.myUser.name || 'Moi',
+    role: state.myUser.role || 'Randonneur',
+    icon: state.myUser.icon || '🥾',
+    color: state.myUser.color || '#059669',
+    text: msgText,
+    timestamp: Date.now(),
+    lat: lat,
+    lon: lon,
+    ele: ele,
+    isMe: true
+  });
 
   // Afficher également le bandeau sur son propre écran
   displayAnnouncementBanner(payload.author, payload.icon, payload.role, payload.text, payload.timestamp, payload.lat, payload.lon, payload.ele);
@@ -7829,6 +7880,21 @@ function handleReceivedAnnouncement(data) {
     timestamp: data.timestamp || Date.now()
   });
 
+  // Enregistrer également l'annonce reçue dans l'historique du salon
+  addAnnouncementToHistory({
+    id: 'ann_' + (data.timestamp || Date.now()) + '_' + Math.random().toString(36).substr(2, 4),
+    author: author,
+    role: role,
+    icon: icon,
+    color: data.color || '#059669',
+    text: text,
+    timestamp: data.timestamp || Date.now(),
+    lat: annLat,
+    lon: annLon,
+    ele: data.ele,
+    isMe: false
+  });
+
   // 4. Afficher la popup modale de réception avec Header GPS (DD, DMS, UTM)
   const rxModal = document.getElementById('received-announcement-modal');
   const rxSender = document.getElementById('rx-announcement-sender');
@@ -7900,6 +7966,127 @@ function locateAnnouncementSender() {
   } else {
     showToast('Position GPS non disponible pour ce marcheur pour l\'instant', 'warning');
   }
+}
+
+// ============================================================================
+// GESTION & HISTORIQUE DES MESSAGES ET ALERTES DU GROUPE (FIL DE DISCUSSION)
+// ============================================================================
+function loadAnnouncementHistoryFromStorage() {
+  try {
+    const key = `rando_announcements_${state.roomCode || 'RANDO-2026'}`;
+    const raw = localStorage.getItem(key);
+    state.announcementHistory = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(state.announcementHistory)) state.announcementHistory = [];
+  } catch (e) {
+    state.announcementHistory = [];
+  }
+}
+
+function saveAnnouncementHistoryToStorage() {
+  try {
+    const key = `rando_announcements_${state.roomCode || 'RANDO-2026'}`;
+    localStorage.setItem(key, JSON.stringify(state.announcementHistory || []));
+  } catch (e) {}
+}
+
+function addAnnouncementToHistory(ann) {
+  if (!ann || !ann.text) return;
+  if (!state.announcementHistory) state.announcementHistory = [];
+  const exists = state.announcementHistory.some(a => 
+    a.author === ann.author && 
+    a.text === ann.text && 
+    Math.abs((a.timestamp || 0) - (ann.timestamp || 0)) < 4000
+  );
+  if (exists) return;
+
+  state.announcementHistory.unshift(ann);
+  if (state.announcementHistory.length > 50) {
+    state.announcementHistory = state.announcementHistory.slice(0, 50);
+  }
+  saveAnnouncementHistoryToStorage();
+  renderAnnouncementHistory();
+}
+
+function clearAnnouncementHistory() {
+  state.announcementHistory = [];
+  saveAnnouncementHistoryToStorage();
+  renderAnnouncementHistory();
+  showToast('Historique des messages effacé.', 'info');
+}
+
+function centerOnCoords(lat, lon) {
+  if (state.map && typeof lat === 'number' && typeof lon === 'number') {
+    state.map.setView([lat, lon], 16, { animate: true });
+    showToast('📍 Carte centrée', 'info');
+  }
+}
+
+function renderAnnouncementHistory() {
+  const container = document.getElementById('group-messages-container');
+  const countBadge = document.getElementById('announcements-count-badge');
+  if (!container) return;
+
+  const list = state.announcementHistory || [];
+  if (countBadge) {
+    countBadge.textContent = `${list.length} message${list.length > 1 ? 's' : ''}`;
+  }
+
+  if (list.length === 0) {
+    container.innerHTML = `
+      <div class="text-center py-5 px-3 bg-slate-900/60 rounded-2xl border border-slate-800/80">
+        <div class="text-2xl mb-1.5 opacity-60">💬</div>
+        <p class="text-xs text-slate-400 font-bold">Aucun message échangé pour le moment</p>
+        <p class="text-[11px] text-slate-500 mt-1">Utilisez le bouton "Message à tout le groupe" ci-dessus pour diffuser une consigne ou annoncer votre arrivée.</p>
+      </div>
+    `;
+    return;
+  }
+
+  let html = '';
+  list.forEach((msg) => {
+    const timeStr = new Date(msg.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const isMe = !!msg.isMe;
+    const authorName = msg.author || 'Marcheur';
+    const authorRole = msg.role ? ` (${msg.role})` : '';
+    const avatarHtml = formatAvatarHtml(msg.icon || '🥾');
+    const borderColor = msg.color || '#059669';
+    const hasGps = (typeof msg.lat === 'number' && !isNaN(msg.lat) && typeof msg.lon === 'number' && !isNaN(msg.lon));
+
+    html += `
+      <div class="p-3.5 rounded-2xl ${isMe ? 'bg-amber-500/10 border-2 border-amber-500/30' : 'bg-slate-850 border border-slate-750'} flex flex-col gap-2 shadow-sm">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-8 h-8 rounded-full flex items-center justify-center text-sm font-black text-white shrink-0 shadow overflow-hidden" style="background-color: ${borderColor};">
+              ${avatarHtml}
+            </div>
+            <div class="min-w-0 truncate">
+              <span class="text-xs font-black ${isMe ? 'text-amber-300' : 'text-white'} truncate">
+                ${escapeHtml(authorName)}${escapeHtml(authorRole)} ${isMe ? '<span class="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-bold ml-1">Moi</span>' : ''}
+              </span>
+            </div>
+          </div>
+          <span class="text-[11px] font-mono font-bold text-slate-400 shrink-0">${timeStr}</span>
+        </div>
+        <div class="text-xs sm:text-sm font-semibold text-slate-200 whitespace-pre-line pl-10">
+          ${escapeHtml(msg.text)}
+        </div>
+        ${hasGps ? `
+          <div class="pl-10 flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800">
+            <span class="text-[10px] font-mono text-emerald-400 truncate">
+              📍 ${formatDD(msg.lat, msg.lon)}${msg.ele ? ` • Alt ${Math.round(msg.ele)}m` : ''}
+            </span>
+            <button type="button" onclick="centerOnCoords(${msg.lat}, ${msg.lon}); closeAllDrawers();" class="text-[10px] text-blue-400 hover:text-blue-300 font-bold flex items-center gap-1 bg-blue-950/60 hover:bg-blue-900/60 px-2 py-0.5 rounded border border-blue-500/30 transition shrink-0 cursor-pointer">
+              <i data-lucide="crosshair" class="w-3 h-3"></i>
+              <span>Voir</span>
+            </button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  });
+
+  container.innerHTML = html;
+  if (window.lucide) window.lucide.createIcons();
 }
 
 function playAnnouncementAlert() {
@@ -10627,6 +10814,7 @@ function bootApp() {
   try { loadBatteryHistoryFromStorage(); } catch(e) { console.error('[Init BatteryHistory]', e); }
   try { initCompassListener(); } catch(e) { console.error('[Init Compass]', e); }
   try { deduplicateUsersByName(); } catch(e) { console.error('[Init Deduplicate]', e); }
+  try { loadAnnouncementHistoryFromStorage(); } catch(e) { console.error('[Init Announcements]', e); }
   try { renderUsersList(); } catch(e) { console.error('[Init UsersList]', e); }
 
   // CHARGEMENT DE LA SESSION PERSISTANTE (SI RANDONNÉE EN COURS < 8H/24H)
@@ -10890,6 +11078,11 @@ window.applyUiScale = applyUiScale;
 window.loadSavedUiScale = loadSavedUiScale;
 window.getMyGpsString = getMyGpsString;
 window.insertGpsInCustomAnnouncement = insertGpsInCustomAnnouncement;
+window.clearAnnouncementHistory = clearAnnouncementHistory;
+window.centerOnCoords = centerOnCoords;
+window.renderAnnouncementHistory = renderAnnouncementHistory;
+window.loadAnnouncementHistoryFromStorage = loadAnnouncementHistoryFromStorage;
+window.saveAnnouncementHistoryToStorage = saveAnnouncementHistoryToStorage;
 window.pushModalState = pushModalState;
 window.makeEmergencyCall = makeEmergencyCall;
 window.sendEmergencySms = sendEmergencySms;
