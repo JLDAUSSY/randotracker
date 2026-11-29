@@ -14,6 +14,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
 import android.view.Window;
@@ -557,6 +558,56 @@ public class RandoMainActivity extends AppCompatActivity {
                 }
             } catch (Exception e) {}
             return true;
+        }
+
+        @JavascriptInterface
+        public boolean isBatteryOptimizationIgnored() {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        return pm.isIgnoringBatteryOptimizations(getPackageName());
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Erreur vérification batterie optimisée", e);
+            }
+            return true;
+        }
+
+        @JavascriptInterface
+        public void requestDisableBatteryOptimization() {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                        try {
+                            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                            intent.setData(Uri.parse("package:" + getPackageName()));
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(intent);
+                            return;
+                        } catch (Exception e1) {
+                            Log.w(TAG, "Fallback direct vers paramètres app", e1);
+                        }
+                    }
+                }
+                openBatterySettings();
+            } catch (Exception e) {
+                openBatterySettings();
+            }
+        }
+
+        @JavascriptInterface
+        public void openBatterySettings() {
+            try {
+                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception e) {
+                Log.e(TAG, "Erreur ouverture paramètres app", e);
+            }
         }
 
         @JavascriptInterface

@@ -2583,7 +2583,88 @@ function renderBatteryUI() {
   if (profileBattery) {
     profileBattery.textContent = `🔋 ${label}`;
   }
+  checkAndRenderBatteryOptimizationStatus();
 }
+
+function checkAndRenderBatteryOptimizationStatus() {
+  const card = document.getElementById('android-battery-opt-card');
+  if (!card) return;
+
+  const isNative = !!(window.IS_NATIVE_ANDROID_APP || (typeof AndroidBridge !== 'undefined'));
+  if (!isNative) {
+    card.classList.add('hidden');
+    return;
+  }
+
+  let isIgnored = true;
+  if (window.AndroidBridge && typeof window.AndroidBridge.isBatteryOptimizationIgnored === 'function') {
+    try {
+      isIgnored = window.AndroidBridge.isBatteryOptimizationIgnored();
+    } catch (e) {
+      isIgnored = true;
+    }
+  }
+
+  card.classList.remove('hidden');
+
+  if (isIgnored) {
+    card.className = 'rounded-xl p-3 bg-emerald-950/40 border border-emerald-500/40 text-xs flex items-center justify-between gap-2 shadow-sm';
+    card.innerHTML = `
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="text-lg">✅</span>
+        <div class="min-w-0">
+          <div class="text-[11px] font-black text-emerald-300 uppercase">Batterie arrière-plan : Non restreinte</div>
+          <div class="text-[10px] text-emerald-400/80 font-medium">Suivi continu en poche garanti sans coupure par Android.</div>
+        </div>
+      </div>
+      <button type="button" onclick="openNativeBatterySettings()" class="text-[10px] text-slate-300 hover:text-white px-2.5 py-1 rounded-lg bg-slate-850 hover:bg-slate-750 border border-slate-700 shrink-0 cursor-pointer active:scale-95 transition">
+        Vérifier
+      </button>
+    `;
+  } else {
+    card.className = 'rounded-xl p-3 bg-amber-950/50 border-2 border-amber-500/80 text-xs flex flex-col gap-2 shadow-md';
+    card.innerHTML = `
+      <div class="flex items-start gap-2.5">
+        <span class="text-xl shrink-0">⚠️</span>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-black text-amber-300 uppercase">Optimisation batterie active (Pixel / Android)</div>
+          <p class="text-[11px] text-slate-200 mt-0.5 leading-snug font-medium">
+            Votre téléphone est en mode <b>« Optimisée »</b>. Android risque d'endormir le GPS et de couper les messages quand votre écran est éteint dans la poche.
+          </p>
+        </div>
+      </div>
+      <button type="button" onclick="requestNativeDisableBatteryOptimization()" class="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg transition active:scale-95 cursor-pointer">
+        <i data-lucide="zap" class="w-4 h-4"></i>
+        <span>Régler la batterie sur « Non restreinte »</span>
+      </button>
+    `;
+  }
+  if (window.lucide) window.lucide.createIcons();
+}
+
+function requestNativeDisableBatteryOptimization() {
+  if (window.AndroidBridge && typeof window.AndroidBridge.requestDisableBatteryOptimization === 'function') {
+    try {
+      window.AndroidBridge.requestDisableBatteryOptimization();
+    } catch (e) {
+      openNativeBatterySettings();
+    }
+  } else {
+    openNativeBatterySettings();
+  }
+}
+
+function openNativeBatterySettings() {
+  if (window.AndroidBridge && typeof window.AndroidBridge.openBatterySettings === 'function') {
+    try {
+      window.AndroidBridge.openBatterySettings();
+    } catch (e) {}
+  }
+}
+
+window.checkAndRenderBatteryOptimizationStatus = checkAndRenderBatteryOptimizationStatus;
+window.requestNativeDisableBatteryOptimization = requestNativeDisableBatteryOptimization;
+window.openNativeBatterySettings = openNativeBatterySettings;
 window.updateBatteryTelemetry = updateBatteryTelemetry;
 window.getBatteryStatusLabel = getBatteryStatusLabel;
 window.renderBatteryUI = renderBatteryUI;
