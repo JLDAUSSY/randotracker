@@ -3470,6 +3470,14 @@ window.requestTracksFromRoom = requestTracksFromRoom;
 function openTracksModal() {
   const modal = document.getElementById('tracks-modal');
   if (!modal) return;
+  // Caler fermement en haut sans déplacement (drag & drop désactivé pour fluidité tactile)
+  modal.style.transform = '';
+  const innerCard = modal.querySelector('div');
+  if (innerCard) {
+    innerCard.style.transform = '';
+    innerCard.style.left = '';
+    innerCard.style.top = '';
+  }
   renderTracksModalContent();
   renderTrackAdBanner();
   updateRecorderUI();
@@ -3477,6 +3485,8 @@ function openTracksModal() {
   modal.style.display = 'flex';
   bringWindowToFront(modal);
   pushModalState('tracks-modal');
+  const bodyEl = document.getElementById('tracks-modal-body');
+  if (bodyEl) bodyEl.scrollTop = 0;
 }
 
 function closeTracksModal() {
@@ -5346,10 +5356,19 @@ function createOrUpdateUserMarker(user) {
     marker = L.marker([user.lat, user.lon], { icon: customIcon }).addTo(state.map);
     state.userMarkers.set(user.id, marker);
     marker.bindPopup(() => generateUserPopupHtml(user.id), popupOptions);
+    marker.on('click', (e) => {
+      if (e && e.originalEvent) L.DomEvent.stopPropagation(e);
+      openUserDetailModal(user.id);
+    });
   } else {
     marker.setLatLng([user.lat, user.lon]);
     marker.setIcon(customIcon);
     marker.bindPopup(() => generateUserPopupHtml(user.id), popupOptions);
+    marker.off('click');
+    marker.on('click', (e) => {
+      if (e && e.originalEvent) L.DomEvent.stopPropagation(e);
+      openUserDetailModal(user.id);
+    });
     if (marker.isPopupOpen && marker.isPopupOpen()) {
       updateUserPopupInPlace(user.id, marker);
     }
@@ -5364,6 +5383,104 @@ function removeUserMarker(userId) {
   if (marker) {
     state.map.removeLayer(marker);
     state.userMarkers.delete(userId);
+  }
+}
+
+// ============================================================================
+// MODALE DÉTAILLÉE DU RANDONNEUR (PLEINE PAGE CALÉE EN HAUT SANS DÉPLACEMENT)
+// ============================================================================
+function openUserDetailModal(userId) {
+  const modal = document.getElementById('user-detail-modal');
+  if (!modal) return;
+
+  const isMe = (userId === state.myUser.id);
+  const user = isMe ? state.myUser : state.otherUsers.get(userId);
+  if (!user) return;
+
+  state.selectedDetailUserId = userId;
+
+  const avatarEl = document.getElementById('user-detail-avatar');
+  const nameEl = document.getElementById('user-detail-name');
+  const roleEl = document.getElementById('user-detail-role');
+  const statusBadgeEl = document.getElementById('user-detail-status-badge');
+  const bodyEl = document.getElementById('user-detail-modal-body');
+
+  const now = Date.now();
+  const timeSinceSeenMs = now - (user.lastSeen || now);
+  const isZoneBlanche = !isMe && timeSinceSeenMs > 2 * 60 * 1000;
+  const minSinceSeen = Math.max(1, Math.round(timeSinceSeenMs / 60000));
+
+  let rawName = (user.name || '').trim();
+  let displayName = rawName;
+  if (isMe && (!rawName || rawName.toLowerCase() === 'randonneur' || rawName.toLowerCase() === 'marcheur')) {
+    displayName = 'Moi';
+  } else if (!rawName) {
+    displayName = isMe ? 'Moi' : 'Randonneur';
+  }
+
+  if (avatarEl) {
+    avatarEl.style.backgroundColor = user.color || '#059669';
+    avatarEl.innerHTML = formatAvatarHtml(user.icon || '🥾');
+  }
+
+  if (nameEl) {
+    nameEl.textContent = displayName + (isMe ? ' (Moi)' : '');
+  }
+
+  if (roleEl) {
+    roleEl.textContent = user.role || 'Randonneur';
+  }
+
+  if (statusBadgeEl) {
+    if (user.isSos) {
+      statusBadgeEl.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white animate-pulse';
+      statusBadgeEl.textContent = '🚨 SOS ACTIF';
+    } else if (isZoneBlanche) {
+      statusBadgeEl.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500/25 text-amber-300 border border-amber-500/50';
+      statusBadgeEl.textContent = `🌲 Signal il y a ${minSinceSeen}m`;
+    } else {
+      statusBadgeEl.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+      statusBadgeEl.textContent = '🟢 En Direct';
+    }
+  }
+
+  if (bodyEl) {
+    let rawHtml = generateUserPopupHtml(userId);
+    // Nettoyer la barre de drag "⠿ Glissez pour déplacer" car la modale est fixe calée en haut
+    rawHtml = rawHtml.replace(/<div class="popup-drag-bar[\s\S]*?<\/div>\s*<\/div>/i, '');
+    bodyEl.innerHTML = rawHtml;
+    bodyEl.scrollTop = 0;
+  }
+
+  // Caler fermement en haut sans déplacement (drag & drop désactivé)
+  modal.style.transform = '';
+  const innerCard = modal.querySelector('div');
+  if (innerCard) {
+    innerCard.style.transform = '';
+    innerCard.style.left = '';
+    innerCard.style.top = '';
+  }
+
+  modal.classList.remove('hidden');
+  modal.style.display = 'flex';
+  bringWindowToFront(modal);
+  pushModalState('user-detail-modal');
+  if (window.lucide) window.lucide.createIcons();
+}
+
+function closeUserDetailModal() {
+  const modal = document.getElementById('user-detail-modal');
+  if (modal) {
+    modal.classList.add('hidden');
+    modal.style.display = 'none';
+  }
+}
+
+function centerOnUserFromDetailModal() {
+  const userId = state.selectedDetailUserId;
+  closeUserDetailModal();
+  if (userId) {
+    centerOnUser(userId);
   }
 }
 
@@ -5864,6 +5981,11 @@ function startGpsWatch(useHighAccuracy = true) {
       if (!compassListenerActive) {
         updateCompassDisplay(Math.round(pos.coords.heading));
       }
+    }
+
+    // Enregistrement de trace GPS en direct (si actif et non en pause)
+    if (state.recording && state.recording.isActive && !state.recording.isPaused) {
+      addPointToRecordedTrack(lat, lon, state.myUser.ele, now);
     }
 
     try {
@@ -7147,11 +7269,7 @@ function broadcastMyPosition(forceNow = false) {
     renderUsersList();
     refreshActiveUserPopups();
 
-    // Si on tourne dans l'application native Android avec le Foreground Service actif,
-    // le service natif gère lui-même l'acquisition matérielle GPS et la publication MQTT.
-    if (window.IS_NATIVE_ANDROID_APP && !forceNow) {
-      return;
-    }
+    // Envoi direct et continu de la position vers le broker MQTT (Web + Natif)
 
     // Calcul de la cadence adaptative :
     // 1. Haute urgence / Alerte (SOS ou >50m sortie de trace) : 2.5 secondes (2500ms)
@@ -10645,7 +10763,7 @@ function isAnyModalOrDrawerOpen() {
   const modals = [
     'invite-modal', 'announcement-modal', 'received-announcement-modal',
     'tracks-modal', 'layer-modal', 'room-modal', 'profile-modal', 'about-modal',
-    'emergency-modal', 'onboarding-modal', 'app-open-ad-modal',
+    'emergency-modal', 'onboarding-modal', 'app-open-ad-modal', 'user-detail-modal',
     'qr-scan-modal', 'name-prompt-modal', 'logs-modal', 'confirm-modal', 'pocket-mode-overlay'
   ];
   for (const id of modals) {
@@ -10665,13 +10783,14 @@ function closeAllModalsAndDrawers() {
   closeAppOpenAd();
   closeQrScanner();
   closeNamePromptModal();
+  closeUserDetailModal();
   if (typeof closeConfirmModal === 'function') closeConfirmModal(false);
   if (typeof closeLogsModal === 'function') closeLogsModal();
   exitPocketMode();
   const modals = [
     'invite-modal', 'announcement-modal', 'received-announcement-modal',
     'tracks-modal', 'layer-modal', 'room-modal', 'profile-modal', 'about-modal',
-    'elevation-drawer', 'onboarding-modal', 'app-open-ad-modal',
+    'elevation-drawer', 'onboarding-modal', 'app-open-ad-modal', 'user-detail-modal',
     'qr-scan-modal', 'name-prompt-modal', 'logs-modal', 'confirm-modal', 'pocket-mode-overlay'
   ];
   modals.forEach(id => {
@@ -10804,6 +10923,9 @@ window.testWatchNotification = testWatchNotification;
 window.locateAnnouncementSender = locateAnnouncementSender;
 window.closeReceivedAnnouncementModal = closeReceivedAnnouncementModal;
 window.openProfileModal = openProfileModal;
+window.openUserDetailModal = openUserDetailModal;
+window.closeUserDetailModal = closeUserDetailModal;
+window.centerOnUserFromDetailModal = centerOnUserFromDetailModal;
 window.checkAndDisplayAppOpenAd = checkAndDisplayAppOpenAd;
 window.closeAppOpenAd = closeAppOpenAd;
 window.renderTrackAdBanner = renderTrackAdBanner;

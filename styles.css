@@ -227,6 +227,33 @@ html.ui-scale-xlarge .nav-label {
   margin-top: 2px !important;
 }
 
+/* CARTOUCHE BLANC HAUT CONTRASTE SOUS LA BOUSSOLE (DEMANDE UTILISATEUR) */
+#nav-gps-label {
+  background-color: #ffffff !important;
+  color: #064e3b !important; /* Vert émeraude très foncé ultra-lisible */
+  font-weight: 900 !important;
+  padding: 2.5px 8px !important;
+  border-radius: 9999px !important;
+  border: 1.5px solid #6ee7b7 !important;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45) !important;
+  white-space: nowrap !important;
+  display: inline-block !important;
+  margin-top: 3px !important;
+  font-size: 11px !important;
+  line-height: 1.2 !important;
+  letter-spacing: -0.2px !important;
+}
+
+html.ui-scale-large #nav-gps-label {
+  font-size: 13.5px !important;
+  padding: 3.5px 10px !important;
+}
+
+html.ui-scale-xlarge #nav-gps-label {
+  font-size: 16px !important;
+  padding: 4.5px 13px !important;
+}
+
 /* RÈGLES CRITIQUES ANTI-SWIPE & ANTI-DISPARITION PIXEL / ANDROID */
 html, body, main, #map, .app-header, .app-bottom-nav, #users-panel, #emergency-modal {
   overscroll-behavior: none !important;
