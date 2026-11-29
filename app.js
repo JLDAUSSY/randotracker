@@ -868,7 +868,14 @@ function showConfirmDialog(options = {}) {
 
     if (titleEl) titleEl.textContent = title;
     if (msgEl) msgEl.textContent = message;
-    if (okBtn) okBtn.textContent = confirmText;
+    if (okBtn) {
+      okBtn.textContent = confirmText;
+      if (!isDanger) {
+        okBtn.className = 'w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-sm shadow-xl transition active:scale-95 cursor-pointer';
+      } else {
+        okBtn.className = 'w-full py-3.5 px-4 rounded-2xl bg-red-600 hover:bg-red-500 text-white font-black text-sm border border-red-500 shadow-xl shadow-red-600/30 transition active:scale-95 cursor-pointer';
+      }
+    }
     if (cancelBtn) cancelBtn.textContent = cancelText;
 
     pendingConfirmCallback = resolve;
@@ -2662,6 +2669,31 @@ function openNativeBatterySettings() {
   }
 }
 
+async function autoPromptBatteryOptimizationIfNeeded() {
+  const isNative = !!(window.IS_NATIVE_ANDROID_APP || (typeof AndroidBridge !== 'undefined'));
+  if (!isNative) return;
+  if (window.AndroidBridge && typeof window.AndroidBridge.isBatteryOptimizationIgnored === 'function') {
+    try {
+      if (window.AndroidBridge.isBatteryOptimizationIgnored()) return;
+    } catch (e) { return; }
+  }
+  if (sessionStorage.getItem('rando_battery_opt_prompted')) return;
+  sessionStorage.setItem('rando_battery_opt_prompted', 'true');
+
+  const ok = await showConfirmDialog({
+    title: '🔋 Suivi en poche & Batterie (Pixel / Android)',
+    message: 'Pour que RandoTracker continue d\'enregistrer votre trace et de transmettre votre position au groupe lorsque votre écran est éteint dans la poche, réglez la batterie sur « Non restreinte ».\n\nVoulez-vous ouvrir le réglage en 1 clic ?',
+    confirmText: '⚡ Régler sur « Non restreinte »',
+    cancelText: 'Plus tard',
+    isDanger: false
+  });
+
+  if (ok) {
+    requestNativeDisableBatteryOptimization();
+  }
+}
+
+window.autoPromptBatteryOptimizationIfNeeded = autoPromptBatteryOptimizationIfNeeded;
 window.checkAndRenderBatteryOptimizationStatus = checkAndRenderBatteryOptimizationStatus;
 window.requestNativeDisableBatteryOptimization = requestNativeDisableBatteryOptimization;
 window.openNativeBatterySettings = openNativeBatterySettings;
@@ -5848,6 +5880,7 @@ function toggleUsersDrawer() {
 function onNavGpsClick() {
   closeAllDrawers();
   closeEmergencyModal();
+  try { autoPromptBatteryOptimizationIfNeeded(); } catch(e) {}
   state.activeFocusedTrackId = null;
   state.isMapFollowingUser = true;
   updateRecenterButtonUi();
@@ -10949,6 +10982,11 @@ function bootApp() {
     }
     checkAndDisplayAppOpenAd();
   } catch(e) { console.error('[Init GPS]', e); }
+
+  // Invite automatique douce pour la batterie non restreinte sur Android si nécessaire
+  setTimeout(() => {
+    try { autoPromptBatteryOptimizationIfNeeded(); } catch (e) {}
+  }, 1600);
 }
 
 function checkPendingNotification() {
