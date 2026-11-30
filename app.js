@@ -4548,6 +4548,51 @@ const elevationProfileState = {
   isExpanded: false
 };
 
+function getUserProgressOnTrack(track, user) {
+  if (!track || !track.points || track.points.length === 0) return null;
+  if (!user || user.lat === null || user.lon === null || isNaN(user.lat) || isNaN(user.lon)) return null;
+
+  let closestIndex = 0;
+  let minDistance = Infinity;
+  for (let i = 0; i < track.points.length; i++) {
+    const pt = track.points[i];
+    const dist = calculateDistance(user.lat, user.lon, pt.lat, pt.lon);
+    if (dist < minDistance) {
+      minDistance = dist;
+      closestIndex = i;
+    }
+  }
+
+  // Si l'utilisateur est à plus de 1.5 km de ce tracé (consultation hors zone), pas de ligne parasite
+  if (minDistance > 1.5) {
+    return null;
+  }
+
+  const closestPt = track.points[closestIndex];
+  const distFromStart = closestPt.distanceFromStart || 0;
+  const totalDist = track.totalDistance || (track.points[track.points.length - 1].distanceFromStart || 1);
+  const remainingDist = Math.max(0, totalDist - distFromStart);
+  const isOffTrack = minDistance > 0.05; // > 50 m
+
+  let remainingEleGain = 0;
+  for (let i = closestIndex; i < track.points.length - 1; i++) {
+    const diff = (track.points[i + 1].ele || 0) - (track.points[i].ele || 0);
+    if (diff > 0.5) remainingEleGain += diff;
+  }
+
+  return {
+    closestIndex,
+    closestPt,
+    distFromStart,
+    totalDist,
+    remainingDist,
+    remainingEleGain: Math.round(remainingEleGain),
+    minDistance,
+    isOffTrack,
+    ele: (user.ele !== null && !isNaN(user.ele) && user.ele > -100) ? user.ele : closestPt.ele
+  };
+}
+
 function openElevationDrawer(trackId) {
   const track = state.tracks.find(t => t.id === trackId);
   if (!track || track.points.length === 0) return;
@@ -4673,6 +4718,138 @@ function renderElevationChart() {
     state.chartInstance.destroy();
   }
 
+  const userProgress = getUserProgressOnTrack(track, state.myUser);
+
+  // Plugin de rendu de la position temps réel sur la courbe altimétrique (trait vertical + balise)
+  const userElevationMarkerPlugin = {
+    id: 'userElevationMarker',
+    afterDraw: (chart) => {
+      if (!userProgress) return;
+      const userDistKm = userProgress.distFromStart;
+      const firstDist = firstPt.distanceFromStart;
+      const lastDist = lastPt.distanceFromStart;
+
+      // Si le marcheur est hors de la plage zoomée visible, ne rien tracer
+      if (userDistKm < firstDist || userDistKm > lastDist) return;
+
+      const xScale = chart.scales.x;
+      const yScale = chart.scales.y;
+      if (!xScale || !yScale) return;
+
+      let pixelX = null;
+      let curveY = null;
+
+      for (let i = 0; i < sampledIndices.length - 1; i++) {
+        const d0 = elevationProfileState.allPoints[sampledIndices[i]].distanceFromStart;
+        const d1 = elevationProfileState.allPoints[sampledIndices[i + 1]].distanceFromStart;
+        if (userDistKm >= d0 && userDistKm <= d1) {
+          const t = (d1 > d0) ? (userDistKm - d0) / (d1 - d0) : 0;
+          const x0 = xScale.getPixelForValue(i);
+          const x1 = xScale.getPixelForValue(i + 1);
+          pixelX = x0 + t * (x1 - x0);
+
+          const y0 = yScale.getPixelForValue(elevationData[i]);
+          const y1 = yScale.getPixelForValue(elevationData[i + 1]);
+          curveY = y0 + t * (y1 - y0);
+          break;
+        }
+      }
+
+      if (pixelX === null) {
+        if (Math.abs(userDistKm - lastDist) <= 0.15) {
+          const lastIdx = labels.length - 1;
+          pixelX = xScale.getPixelForValue(lastIdx);
+          curveY = yScale.getPixelForValue(elevationData[lastIdx]);
+        } else if (Math.abs(userDistKm - firstDist) <= 0.15) {
+          pixelX = xScale.getPixelForValue(0);
+          curveY = yScale.getPixelForValue(elevationData[0]);
+        }
+      }
+
+      if (pixelX === null || isNaN(pixelX)) return;
+
+      const chartArea = chart.chartArea;
+      const topY = chartArea.top;
+      const bottomY = chartArea.bottom;
+      const ctx = chart.ctx;
+      ctx.save();
+
+      // Ombre portée subtile pour détacher le trait du fond
+      ctx.beginPath();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.moveTo(pixelX, topY + 22);
+      ctx.lineTo(pixelX, bottomY);
+      ctx.stroke();
+
+      // Trait vertical pointillé haute visibilité (Ambre vif #f59e0b ou Rouge #ef4444)
+      ctx.beginPath();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = userProgress.isOffTrack ? '#ef4444' : '#f59e0b';
+      ctx.moveTo(pixelX, topY + 22);
+      ctx.lineTo(pixelX, bottomY);
+      ctx.stroke();
+
+      // Point lumineux sur la courbe altimétrique
+      if (curveY !== null && !isNaN(curveY)) {
+        ctx.beginPath();
+        ctx.setLineDash([]);
+        ctx.arc(pixelX, curveY, 6.5, 0, Math.PI * 2);
+        ctx.fillStyle = userProgress.isOffTrack ? '#ef4444' : '#f59e0b';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(pixelX, curveY, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#0f172a';
+        ctx.fill();
+      }
+
+      // Badge Pilule au sommet : "📍 Vous (XXXm)"
+      ctx.setLineDash([]);
+      const userEle = Math.round(userProgress.ele);
+      const badgeText = userProgress.isOffTrack ? `⚠️ Vous (${userEle}m)` : `📍 Vous (${userEle}m)`;
+      ctx.font = 'bold 11px system-ui, -apple-system, sans-serif';
+      const textMetrics = ctx.measureText(badgeText);
+      const textWidth = textMetrics.width;
+      const badgeW = textWidth + 16;
+      const badgeH = 20;
+      let badgeX = pixelX - badgeW / 2;
+      if (badgeX < chartArea.left + 4) badgeX = chartArea.left + 4;
+      if (badgeX + badgeW > chartArea.right - 4) badgeX = chartArea.right - badgeW - 4;
+      const badgeY = topY + 2;
+
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 2;
+
+      ctx.fillStyle = userProgress.isOffTrack ? '#ef4444' : '#f59e0b';
+      ctx.beginPath();
+      if (ctx.roundRect) {
+        ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 10);
+      } else {
+        ctx.rect(badgeX, badgeY, badgeW, badgeH);
+      }
+      ctx.fill();
+
+      ctx.shadowColor = 'transparent';
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      ctx.fillStyle = '#020617';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeText, badgeX + badgeW / 2, badgeY + badgeH / 2);
+
+      ctx.restore();
+    }
+  };
+
   const canvas = document.getElementById('elevation-chart');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
@@ -4699,6 +4876,7 @@ function renderElevationChart() {
         pointHoverBorderWidth: 2.5
       }]
     },
+    plugins: [userElevationMarkerPlugin],
     options: {
       responsive: true,
       maintainAspectRatio: false,
@@ -4748,6 +4926,24 @@ function renderElevationChart() {
       }
     }
   });
+
+  const posInfoEl = document.getElementById('ele-drawer-user-pos-info');
+  if (posInfoEl) {
+    if (userProgress) {
+      const userEle = Math.round(userProgress.ele);
+      const distDone = userProgress.distFromStart.toFixed(1);
+      const distLeft = userProgress.remainingDist.toFixed(1);
+      const dPlusLeft = userProgress.remainingEleGain;
+      if (userProgress.isOffTrack) {
+        const distOff = Math.round(userProgress.minDistance * 1000);
+        posInfoEl.innerHTML = `<span class="text-amber-400 font-bold">⚠️ Écart tracé (${distOff}m)</span> • <span class="text-slate-200 font-mono font-bold">km ${distDone} (${userEle}m)</span> • Reste : ${distLeft}km (+${dPlusLeft}m)`;
+      } else {
+        posInfoEl.innerHTML = `<span class="text-emerald-400 font-bold">📍 Vous êtes au km ${distDone} (${userEle}m)</span> • Reste : <span class="text-slate-200 font-bold">${distLeft} km</span> (+${dPlusLeft}m D+)`;
+      }
+    } else {
+      posInfoEl.innerHTML = `<i data-lucide="mouse-pointer" class="w-3 h-3 text-emerald-400 shrink-0"></i><span>Touchez ou survolez la courbe pour voir l'altitude et le point GPS sur la carte</span>`;
+    }
+  }
 
   lucide.createIcons();
 }
@@ -6185,6 +6381,16 @@ function startGpsWatch(useHighAccuracy = true) {
     const emergencyModal = document.getElementById('emergency-modal');
     if (emergencyModal && !emergencyModal.classList.contains('hidden')) {
       updateEmergencyModalGpsData();
+    }
+
+    // Rafraîchissement dynamique du repère sur le profil de dénivelé si ouvert
+    const eleDrawer = document.getElementById('elevation-drawer');
+    if (eleDrawer && !eleDrawer.classList.contains('hidden') && elevationProfileState.trackId) {
+      const nowTs = Date.now();
+      if (!state.lastElevationGpsRender || (nowTs - state.lastElevationGpsRender > 2500)) {
+        state.lastElevationGpsRender = nowTs;
+        renderElevationChart();
+      }
     }
 
     const waypointModal = document.getElementById('waypoint-modal');
@@ -11195,6 +11401,7 @@ window.panElevation = panElevation;
 window.fitMapToZoomedSection = fitMapToZoomedSection;
 window.handleElevationMinimapClick = handleElevationMinimapClick;
 window.renderElevationChart = renderElevationChart;
+window.getUserProgressOnTrack = getUserProgressOnTrack;
 window.setTrackColor = setTrackColor;
 window.cycleTrackColor = cycleTrackColor;
 window.ensureBarsVisible = ensureBarsVisible;
