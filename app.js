@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.17 (56) • Cache v105`,
+        `Version : v1.4.26 (65) • Cache v139`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -11132,7 +11132,7 @@ function bootApp() {
       if (window.AndroidBridge && typeof window.AndroidBridge.getVersionName === 'function') {
         vEl.textContent = 'v' + window.AndroidBridge.getVersionName().split(' ')[0];
       } else {
-        vEl.textContent = 'v1.4.17';
+        vEl.textContent = 'v1.4.26';
       }
     }
   } catch(e) {}

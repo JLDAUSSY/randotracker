@@ -131,8 +131,8 @@ android {{
         applicationId = "fr.jldaussy.randotracker"
         minSdk = 24
         targetSdk = 36
-        versionCode = 64
-        versionName = "1.4.25"
+        versionCode = 65
+        versionName = "1.4.26"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         
@@ -226,13 +226,19 @@ main_activity_java = """package fr.jldaussy.randotracker;
 
 import android.Manifest;
 import android.annotation.TargetApi;
+import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.app.AlertDialog;
+import android.os.Message;
+import android.webkit.DownloadListener;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
 import android.view.Window;
@@ -240,6 +246,7 @@ import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsResult;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -251,6 +258,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+
 import android.content.ContentValues;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -289,6 +297,16 @@ public class RandoMainActivity extends AppCompatActivity {
         setContentView(webView);
 
         initWebViewSettings();
+
+        // Si nouvelle version installée, vider le cache WebView pour forcer le chargement immédiat des nouveaux scripts
+        android.content.SharedPreferences prefs = getSharedPreferences("rando_app_prefs", MODE_PRIVATE);
+        int lastVersionCode = prefs.getInt("last_version_code", -1);
+        int currentVersionCode = 65;
+        if (lastVersionCode != currentVersionCode) {
+            webView.clearCache(true);
+            prefs.edit().putInt("last_version_code", currentVersionCode).apply();
+        }
+
         checkAndRequestPermissions();
 
         handleIntent(getIntent());
@@ -306,6 +324,8 @@ public class RandoMainActivity extends AppCompatActivity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setGeolocationEnabled(true);
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setAllowFileAccess(true);
@@ -323,6 +343,19 @@ public class RandoMainActivity extends AppCompatActivity {
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         webView.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
         webView.setBackgroundColor(Color.parseColor("#0a1926"));
+
+        // Écouteur de téléchargement (pour APKs, traces GPX, documents PDF)
+        webView.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimetype, long contentLength) {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    startActivity(intent);
+                } catch (Exception e) {
+                    Log.e(TAG, "Erreur déclenchement téléchargement WebView: " + url, e);
+                }
+            }
+        });
 
         // Injection du pont natif JavaScript
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
@@ -351,6 +384,77 @@ public class RandoMainActivity extends AppCompatActivity {
             @Override
             public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
                 Log.d("RandoTrackerJS", consoleMessage.message() + " [" + consoleMessage.sourceId() + ":" + consoleMessage.lineNumber() + "]");
+                return true;
+            }
+
+            @Override
+            public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
+                new AlertDialog.Builder(RandoMainActivity.this)
+                    .setTitle("RandoTracker")
+                    .setMessage(message)
+                    .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface dialog, int which) {
+                            result.confirm();
+                        }
+                    })
+                    .setNegativeButton("Annuler", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface dialog, int which) {
+                            result.cancel();
+                        }
+                    })
+                    .setCancelable(false)
+                    .create()
+                    .show();
+                return true;
+            }
+
+            @Override
+            public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
+                new AlertDialog.Builder(RandoMainActivity.this)
+                    .setTitle("RandoTracker")
+                    .setMessage(message)
+                    .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface dialog, int which) {
+                            result.confirm();
+                        }
+                    })
+                    .setCancelable(false)
+                    .create()
+                    .show();
+                return true;
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                WebView.HitTestResult result = view.getHitTestResult();
+                String data = result != null ? result.getExtra() : null;
+                Context context = view.getContext();
+                if (data != null && !data.isEmpty()) {
+                    try {
+                        Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(data));
+                        context.startActivity(browserIntent);
+                        return true;
+                    } catch (Exception e) {
+                        Log.e(TAG, "Erreur ouverture lien nouvelle fenêtre: " + data, e);
+                    }
+                }
+                // Fallback sécurisé pour capturer l'URL ciblée par window.open ou target="_blank"
+                WebView newWebView = new WebView(context);
+                newWebView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                        try {
+                            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                            context.startActivity(intent);
+                        } catch (Exception e) {
+                            Log.e(TAG, "Erreur intent nouvelle fenêtre: " + url, e);
+                        }
+                        return true;
+                    }
+                });
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(newWebView);
+                resultMsg.sendToTarget();
                 return true;
             }
 
@@ -408,6 +512,20 @@ public class RandoMainActivity extends AppCompatActivity {
                         return true;
                     } catch (Exception e) {
                         Log.e(TAG, "Erreur intent externe: " + url, e);
+                        return true;
+                    }
+                }
+
+                // Documents PDF, APK ou modes d'emploi : ouvrir systématiquement via Intent externe (lecteur PDF système / navigateur)
+                String lowerUrl = url.toLowerCase();
+                if (lowerUrl.endsWith(".pdf") || lowerUrl.endsWith(".apk") || lowerUrl.contains(".pdf?") || lowerUrl.contains(".apk?") ||
+                    lowerUrl.contains("mode_d_emploi") || lowerUrl.contains("user_manual") || lowerUrl.contains("manual_de_uso")) {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                        startActivity(intent);
+                        return true;
+                    } catch (Exception e) {
+                        Log.e(TAG, "Erreur ouverture document externe: " + url, e);
                         return true;
                     }
                 }
@@ -626,7 +744,7 @@ public class RandoMainActivity extends AppCompatActivity {
     public class AndroidBridge {
         @JavascriptInterface
         public String getVersionName() {
-            return "1.4.25 (64)";
+            return "1.4.26 (65)";
         }
 
         @JavascriptInterface
@@ -667,6 +785,78 @@ public class RandoMainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public boolean isBatteryOptimizationIgnored() {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        return pm.isIgnoringBatteryOptimizations(getPackageName());
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Erreur vérification batterie optimisée", e);
+            }
+            return true;
+        }
+
+        @JavascriptInterface
+        public void requestDisableBatteryOptimization() {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                        try {
+                            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                            intent.setData(Uri.parse("package:" + getPackageName()));
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(intent);
+                            return;
+                        } catch (Exception e1) {
+                            Log.w(TAG, "Fallback direct vers paramètres app", e1);
+                        }
+                    }
+                }
+                openBatterySettings();
+            } catch (Exception e) {
+                openBatterySettings();
+            }
+        }
+
+        @JavascriptInterface
+        public void openBatterySettings() {
+            try {
+                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception e) {
+                Log.e(TAG, "Erreur ouverture paramètres app", e);
+            }
+        }
+
+        @JavascriptInterface
+        public String getDeviceModel() {
+            try {
+                String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
+                String model = Build.MODEL != null ? Build.MODEL.trim() : "";
+                if (model.toLowerCase().startsWith(manufacturer.toLowerCase())) {
+                    return capitalizeModel(model);
+                } else if (!manufacturer.isEmpty()) {
+                    return capitalizeModel(manufacturer) + " " + model;
+                } else {
+                    return model;
+                }
+            } catch (Exception e) {
+                return "Smartphone Android";
+            }
+        }
+
+        private String capitalizeModel(String str) {
+            if (str == null || str.isEmpty()) return "";
+            return Character.toUpperCase(str.charAt(0)) + str.substring(1);
+        }
+
+        @JavascriptInterface
         public void saveFileToDownloads(final String base64Data, final String fileName, final String mimeType) {
             runOnUiThread(new Runnable() {
                 @Override
@@ -703,6 +893,76 @@ public class RandoMainActivity extends AppCompatActivity {
                     } catch (Exception e) {
                         Log.e(TAG, "Erreur enregistrement dans Téléchargements: " + fileName, e);
                         Toast.makeText(getApplicationContext(), "Erreur téléchargement: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openManual(String lang) {
+            String filename;
+            if ("es".equalsIgnoreCase(lang)) {
+                filename = "RandoTracker_Manual_de_Uso_ES.pdf";
+            } else if ("en".equalsIgnoreCase(lang)) {
+                filename = "RandoTracker_User_Manual_EN.pdf";
+            } else {
+                filename = "RandoTracker_Mode_d_emploi_FR.pdf";
+            }
+            openPdf(BASE_URL + filename);
+        }
+
+        @JavascriptInterface
+        public void openPdf(String url) {
+            openExternalUrl(url);
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(final String url) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                        startActivity(intent);
+                    } catch (Exception e) {
+                        Log.e(TAG, "Impossible d'ouvrir l'URL externe via le pont: " + url, e);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void closeApp() {
+            stopGpsService();
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        // Basculer immédiatement sur l'écran d'accueil du téléphone
+                        moveTaskToBack(true);
+                        Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+                        homeIntent.addCategory(Intent.CATEGORY_HOME);
+                        homeIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(homeIntent);
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            finishAndRemoveTask();
+                        } else {
+                            finishAffinity();
+                        }
+                        new android.os.Handler().postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    android.os.Process.killProcess(android.os.Process.myPid());
+                                } catch (Exception e) {}
+                                System.exit(0);
+                            }
+                        }, 250);
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                        finishAffinity();
+                        System.exit(0);
                     }
                 }
             });
@@ -765,6 +1025,17 @@ public class RandoGpsForegroundService extends Service {
     private static volatile String activeUserIcon = "🥾";
     private static volatile boolean activeIsSos = false;
 
+    public static final long MAX_TRACKING_DURATION_MS = 8 * 3600 * 1000L; // Arrêt forcé garanti après 8 heures
+    private long trackingStartTime = 0L;
+    private final android.os.Handler autoStopHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable autoStopRunnable = new Runnable() {
+        @Override
+        public void run() {
+            stopForeground(true);
+            stopSelf();
+        }
+    };
+
     private LocationManager locationManager;
     private PowerManager.WakeLock wakeLock;
     private LocationListener locationListener;
@@ -802,6 +1073,8 @@ public class RandoGpsForegroundService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        trackingStartTime = System.currentTimeMillis();
+        autoStopHandler.postDelayed(autoStopRunnable, MAX_TRACKING_DURATION_MS);
         loadSavedConfig();
         createNotificationChannels();
         startForegroundTracking();
@@ -1021,6 +1294,12 @@ public class RandoGpsForegroundService extends Service {
         String userName = (activeUserName != null && !activeUserName.trim().isEmpty()) ? activeUserName.trim() : "Randonneur";
 
         long now = System.currentTimeMillis();
+        if (trackingStartTime > 0L && (now - trackingStartTime >= MAX_TRACKING_DURATION_MS)) {
+            stopForeground(true);
+            stopSelf();
+            return;
+        }
+
         float speedKmh = loc.hasSpeed() ? (loc.getSpeed() * 3.6f) : 0f;
         long minInterval = (speedKmh < 0.8f && !activeIsSos) ? 40000L : 3500L;
         if (now - lastNativeBroadcastTime < minInterval) {
@@ -1162,6 +1441,9 @@ public class RandoGpsForegroundService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        if (autoStopHandler != null && autoStopRunnable != null) {
+            autoStopHandler.removeCallbacks(autoStopRunnable);
+        }
         if (locationManager != null && locationListener != null) {
             try { locationManager.removeUpdates(locationListener); } catch (Exception e) {}
         }
@@ -1201,6 +1483,7 @@ android_manifest = """<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
