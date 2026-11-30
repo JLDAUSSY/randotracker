@@ -1085,13 +1085,40 @@ main {
 }
 
 /* 8. TOUTES LES SOUS-MODALES & POPUPS DIALOGUES (Z-INDEX 3000+ - PREMIER PLAN ABSOLU) */
+/* FENÊTRES MAÎTRESSES PLEINE PAGE CALÉES EN HAUT SANS DÉPLACEMENT */
+#tracks-modal:not(.hidden),
+#profile-modal:not(.hidden),
+#user-detail-modal:not(.hidden) {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 3000 !important;
+  background-color: rgba(2, 6, 23, 0.88) !important;
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  padding-top: max(8px, env(safe-area-inset-top, 8px)) !important;
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 12px)) !important;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+  pointer-events: auto !important;
+}
+
+#tracks-modal > div,
+#profile-modal > div,
+#user-detail-modal > div {
+  cursor: default !important;
+  user-select: auto !important;
+  -webkit-user-select: auto !important;
+  touch-action: pan-y !important;
+}
+
 #invite-modal:not(.hidden),
 #announcement-modal:not(.hidden),
 #received-announcement-modal:not(.hidden),
-#tracks-modal:not(.hidden),
 #layer-modal:not(.hidden),
 #room-modal:not(.hidden),
-#profile-modal:not(.hidden),
 #about-modal:not(.hidden),
 #onboarding-modal:not(.hidden),
 #qr-scan-modal:not(.hidden),
@@ -1152,7 +1179,6 @@ main {
 #invite-modal > div,
 #announcement-modal > div,
 #received-announcement-modal > div,
-#tracks-modal > div,
 #layer-modal > div,
 #room-modal > div,
 #profile-modal > div,
@@ -1232,7 +1258,6 @@ main {
 #invite-modal > div,
 #announcement-modal > div,
 #received-announcement-modal > div,
-#tracks-modal > div,
 #layer-modal > div,
 #room-modal > div,
 #about-modal > div,

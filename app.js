@@ -3585,11 +3585,17 @@ function openTracksModal() {
   if (!modal) return;
   // Caler fermement en haut sans déplacement (drag & drop désactivé pour fluidité tactile)
   modal.style.transform = '';
+  delete modal.dataset.interactiveActive;
   const innerCard = modal.querySelector('div');
   if (innerCard) {
     innerCard.style.transform = '';
     innerCard.style.left = '';
     innerCard.style.top = '';
+    innerCard.style.cursor = 'default';
+    innerCard.classList.remove('draggable-header-handle');
+    delete innerCard.dataset.dragX;
+    delete innerCard.dataset.dragY;
+    delete innerCard.dataset.interactiveActive;
   }
   renderTracksModalContent();
   renderTrackAdBanner();
@@ -9905,7 +9911,13 @@ function initPixelSanctuaryGuardians() {
 // CONTRÔLEUR UNIFIÉ DE DÉPLACEMENT & ZOOM TACTILE À 2 DOIGTS (100% ISOLÉ & FLUIDE)
 // ============================================================================
 function makeElementInteractive(containerEl, customCardSelector, customHandleSelector) {
-  if (!containerEl || containerEl.dataset.interactiveActive) return;
+  if (!containerEl) return;
+  // Les fenêtres maîtresses sont calées en haut et doivent rester strictement fixes (déplacement interdit)
+  const cid = containerEl.id || '';
+  if (cid === 'tracks-modal' || cid === 'profile-modal' || cid === 'user-detail-modal' || cid === 'users-panel' || cid === 'emergency-modal') {
+    return;
+  }
+  if (containerEl.dataset.interactiveActive) return;
   containerEl.dataset.interactiveActive = 'true';
 
   const card = (customCardSelector ? containerEl.querySelector(customCardSelector) : null) ||
@@ -10116,6 +10128,10 @@ function makePopupDraggable(popupEl) {
 }
 
 function makeModalDraggable(modalId) {
+  const id = typeof modalId === 'string' ? modalId : (modalId?.id || '');
+  if (id === 'tracks-modal' || id === 'profile-modal' || id === 'user-detail-modal' || id === 'users-panel' || id === 'emergency-modal') {
+    return;
+  }
   const modal = typeof modalId === 'string' ? document.getElementById(modalId) : modalId;
   if (!modal) return;
   const handleSelector = modal.querySelector('.modal-drag-header') ? '.modal-drag-header' : null;
@@ -10128,10 +10144,10 @@ function makeElementPinchZoomable(containerEl) {
 
 function initAllDraggableModals() {
   const modalIds = [
-    'tracks-modal', 'layer-modal', 'room-modal',
+    'layer-modal', 'room-modal',
     'invite-modal', 'announcement-modal', 'received-announcement-modal',
-    'about-modal', 'onboarding-modal', 'elevation-drawer', 'users-panel',
-    'emergency-modal', 'waypoint-modal'
+    'about-modal', 'onboarding-modal', 'elevation-drawer',
+    'waypoint-modal'
   ];
   modalIds.forEach(id => {
     const el = document.getElementById(id);
