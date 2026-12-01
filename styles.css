@@ -1801,6 +1801,13 @@ body.has-active-popup #city-search-container {
   box-shadow: 0 0 14px rgba(244, 63, 94, 0.4) !important;
 }
 
+.poi-quick-btn-active-wp {
+  background-color: #059669 !important;
+  color: #ffffff !important;
+  border-color: #34d399 !important;
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.45) !important;
+}
+
 /* Animation de clignotement / pulsation pour le POI le plus proche (Eau, Toilettes, DAE) */
 @keyframes poiClosestPulse {
   0% {
@@ -2074,6 +2081,10 @@ body.has-active-popup #city-search-container {
   white-space: nowrap;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
   margin-top: 2px;
+}
+
+.waypoint-badge-gpx {
+  border-color: #10b981;
 }
 
 /* GRANDE BOUSSOLE TRANSLUCIDE (3 CM) TRÈS DÉTAILLÉE & DÉPLAÇABLE */

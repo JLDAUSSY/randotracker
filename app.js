@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.26 (65) • Cache v140`,
+        `Version : v1.4.26 (65) • Cache v141`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -409,6 +409,7 @@ const state = {
   hasAutoDetectedGpsCountry: false,
   waypoints: [],
   waypointLayers: new Map(),
+  waypointsVisible: true,
   compassHeading: null,
   compassActive: false,
   mapBearing: 0,
@@ -635,7 +636,8 @@ function saveHikeSessionToStorage() {
         minEle: t.minEle,
         maxEle: t.maxEle,
         visible: t.visible,
-        color: t.color
+        color: t.color,
+        waypoints: Array.isArray(t.waypoints) ? t.waypoints : []
       }))
     };
     localStorage.setItem('rando_saved_session', JSON.stringify(sessionData));
@@ -677,6 +679,7 @@ function loadHikeSessionFromStorage() {
       renderTrackOnMap(track);
     });
 
+    renderAllWaypoints();
     renderQuickTracksBar();
     fitAllTracks();
 
@@ -763,12 +766,14 @@ function clearHikeSession() {
   state.otherUsers.clear();
 
   // 3. Purger les stockages locaux (traces, anciens participants et repères)
-  state.waypoints.forEach(w => {
-    const l = state.waypointLayers.get(w.id);
-    if (l && state.map) state.map.removeLayer(l);
+  state.waypointLayers.forEach(l => {
+    if (l && state.map) {
+      try { state.map.removeLayer(l); } catch (e) {}
+    }
   });
   state.waypoints = [];
   state.waypointLayers.clear();
+  if (typeof updateWaypointToggleButtonUI === 'function') updateWaypointToggleButtonUI();
   localStorage.removeItem(`rando_waypoints_${state.roomCode}`);
   localStorage.removeItem('rando_saved_session');
   localStorage.removeItem('rando_saved_other_users');
@@ -3214,9 +3219,57 @@ function calculateDistance(lat1, lon1, lat2, lon2) {
   return R * c;
 }
 
+function resolveGpxWaypointIconAndName(rawName, sym, type) {
+  const nameStr = String(rawName || '').trim();
+  const knownEmojis = ['💧', '🅿️', '⛰️', '⚠️', '🏕️', '⛺', '☕', '🚻', '📸', '🥾', '🌲', '🍽️', '🚩', '📍', '🚰', '⚡'];
+  let matchedEmoji = null;
+  let cleanName = nameStr;
+
+  for (const em of knownEmojis) {
+    if (nameStr.startsWith(em)) {
+      matchedEmoji = em;
+      const remainder = nameStr.slice(em.length).trim();
+      if (remainder) cleanName = remainder;
+      break;
+    }
+  }
+  if (matchedEmoji) {
+    return { icon: matchedEmoji, cleanName };
+  }
+
+  const haystack = `${sym || ''} ${type || ''} ${nameStr}`.toLowerCase();
+  let icon = '📍';
+  if (/water|eau|source|fontaine|drinking/.test(haystack)) icon = '💧';
+  else if (/parking|stationnement/.test(haystack)) icon = '🅿️';
+  else if (/summit|peak|sommet|\bcol\b|\bpic\b|belvédère|belvedere/.test(haystack)) icon = '⛰️';
+  else if (/danger|warning|attention|prudence/.test(haystack)) icon = '⚠️';
+  else if (/camp|bivouac|refuge|abri|cabane|gîte|gite/.test(haystack)) icon = '🏕️';
+  else if (/restaurant|picnic|pique-nique|pause|café|cafe|auberge/.test(haystack)) icon = '☕';
+  else if (/restroom|toilet|\bwc\b/.test(haystack)) icon = '🚻';
+  else if (/scenic|view|vue|panorama|photo/.test(haystack)) icon = '📸';
+  else if (/trailhead|départ|depart|start/.test(haystack)) icon = '🥾';
+  else if (/forest|forêt|foret|bois/.test(haystack)) icon = '🌲';
+
+  return { icon, cleanName };
+}
+window.resolveGpxWaypointIconAndName = resolveGpxWaypointIconAndName;
+
 function parseGpxContent(xmlText, fileName) {
   const parser = new DOMParser();
   const xmlDoc = parser.parseFromString(xmlText, 'text/xml');
+  const trackId = 'track_' + Math.random().toString(36).substr(2, 9);
+
+  const getXmlTagText = (parent, tagName) => {
+    if (!parent) return '';
+    if (typeof parent.getElementsByTagNameNS === 'function') {
+      const els = parent.getElementsByTagNameNS('*', tagName);
+      if (els && els.length > 0 && els[0].textContent) {
+        return els[0].textContent.trim();
+      }
+    }
+    const el = parent.querySelector ? parent.querySelector(tagName) : null;
+    return (el && el.textContent) ? el.textContent.trim() : '';
+  };
 
   let name = fileName.replace(/\.gpx$/i, '');
   const nameNode = xmlDoc.querySelector('trk > name') || xmlDoc.querySelector('metadata > name');
@@ -3224,9 +3277,52 @@ function parseGpxContent(xmlText, fileName) {
     name = nameNode.textContent.trim();
   }
 
-  const trkpts = xmlDoc.querySelectorAll('trkpt, rtept');
-  if (trkpts.length === 0) {
-    throw new Error('Aucun point de trace (<trkpt> ou <rtept>) trouvé dans ce fichier GPX.');
+  // Extraction des waypoints (<wpt>)
+  const wptNodes = (typeof xmlDoc.getElementsByTagNameNS === 'function')
+    ? Array.from(xmlDoc.getElementsByTagNameNS('*', 'wpt'))
+    : Array.from(xmlDoc.querySelectorAll('wpt'));
+
+  const parsedWaypoints = [];
+  wptNodes.forEach((wptEl, idx) => {
+    const lat = parseFloat(wptEl.getAttribute('lat'));
+    const lon = parseFloat(wptEl.getAttribute('lon'));
+    if (isNaN(lat) || isNaN(lon)) return;
+
+    const eleRaw = getXmlTagText(wptEl, 'ele');
+    const eleVal = eleRaw ? parseFloat(eleRaw) : NaN;
+    const rawWptName = getXmlTagText(wptEl, 'name') || `WP ${idx + 1}`;
+    const sym = getXmlTagText(wptEl, 'sym');
+    const wptType = getXmlTagText(wptEl, 'type');
+    const rawDesc = getXmlTagText(wptEl, 'desc') || getXmlTagText(wptEl, 'cmt');
+    const cleanDesc = rawDesc
+      ? rawDesc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240)
+      : '';
+    const { icon, cleanName } = resolveGpxWaypointIconAndName(rawWptName, sym, wptType);
+
+    parsedWaypoints.push({
+      id: `gpx_wpt_${trackId}_${idx}`,
+      name: cleanName || `WP ${idx + 1}`,
+      icon,
+      lat: Number(lat.toFixed(6)),
+      lon: Number(lon.toFixed(6)),
+      ele: !isNaN(eleVal) ? Math.round(eleVal) : 0,
+      desc: cleanDesc,
+      sym,
+      source: 'gpx',
+      trackId,
+      trackName: name
+    });
+  });
+
+  let trkpts = Array.from(xmlDoc.querySelectorAll('trkpt, rtept'));
+  if (trkpts.length === 0 && typeof xmlDoc.getElementsByTagNameNS === 'function') {
+    trkpts = Array.from(xmlDoc.getElementsByTagNameNS('*', 'trkpt'));
+    if (trkpts.length === 0) {
+      trkpts = Array.from(xmlDoc.getElementsByTagNameNS('*', 'rtept'));
+    }
+  }
+  if (trkpts.length === 0 && parsedWaypoints.length === 0) {
+    throw new Error('Aucun point de trace (<trkpt>, <rtept> ou <wpt>) trouvé dans ce fichier GPX.');
   }
 
   const totalRawPts = trkpts.length;
@@ -3280,9 +3376,10 @@ function parseGpxContent(xmlText, fileName) {
   }
 
   return {
-    id: 'track_' + Math.random().toString(36).substr(2, 9),
+    id: trackId,
     name: name,
     points: rawPoints,
+    waypoints: parsedWaypoints,
     totalDistance: totalDistance,
     eleGain: Math.round(eleGain),
     minEle: minEle === Infinity ? 0 : Math.round(minEle),
@@ -3303,8 +3400,13 @@ function addTrackToState(track) {
   const colorIndex = state.tracks.length % TRACK_COLORS.length;
   track.color = TRACK_COLORS[colorIndex];
 
+  if (Array.isArray(track.waypoints) && track.waypoints.length > 0) {
+    state.waypointsVisible = true;
+  }
+
   state.tracks.push(track);
   renderTrackOnMap(track);
+  renderAllWaypoints();
   renderQuickTracksBar();
   fitAllTracks();
   saveHikeSessionToStorage();
@@ -3314,15 +3416,21 @@ function addTrackToState(track) {
   if (track.points && track.points.length > 0) {
     const p0 = track.points[0];
     autoSelectMapLayerForCoords(p0.lat, p0.lon, 'gpx');
+  } else if (track.waypoints && track.waypoints.length > 0) {
+    const w0 = track.waypoints[0];
+    autoSelectMapLayerForCoords(w0.lat, w0.lon, 'gpx');
   }
 
-  showToast(`Trace ajoutée : ${track.name} (${track.totalDistance.toFixed(1)} km)`, 'success');
+  const wpSuffix = (Array.isArray(track.waypoints) && track.waypoints.length > 0)
+    ? ` • ${track.waypoints.length} WP`
+    : '';
+  showToast(`Trace ajoutée : ${track.name} (${track.totalDistance.toFixed(1)} km${wpSuffix})`, 'success');
 
   // Synchroniser immédiatement la trace avec tous les invités du salon
   publishMessage({
     type: 'sync_tracks',
     from: state.myUser.id,
-    tracks: state.tracks
+    tracks: prepareTracksForMqtt(state.tracks)
   });
 
   return true;
@@ -3330,27 +3438,28 @@ function addTrackToState(track) {
 
 function renderTrackOnMap(track) {
   const layerGroup = L.layerGroup();
-  const latlngs = track.points.map(p => [p.lat, p.lon]);
+  const latlngs = Array.isArray(track.points) ? track.points.map(p => [p.lat, p.lon]) : [];
 
-  const borderPolyline = L.polyline(latlngs, {
-    color: '#0f172a',
-    weight: 8,
-    opacity: 0.85,
-    smoothFactor: 1.2,
-    lineCap: 'round',
-    lineJoin: 'round'
-  });
+  if (latlngs.length > 0) {
+    const borderPolyline = L.polyline(latlngs, {
+      color: '#0f172a',
+      weight: 8,
+      opacity: 0.85,
+      smoothFactor: 1.2,
+      lineCap: 'round',
+      lineJoin: 'round'
+    });
 
-  const mainPolyline = L.polyline(latlngs, {
-    color: track.color.hex,
-    weight: 6,
-    opacity: 0.98,
-    smoothFactor: 1.2,
-    lineCap: 'round',
-    lineJoin: 'round'
-  });
+    const mainPolyline = L.polyline(latlngs, {
+      color: track.color.hex,
+      weight: 6,
+      opacity: 0.98,
+      smoothFactor: 1.2,
+      lineCap: 'round',
+      lineJoin: 'round'
+    });
 
-  mainPolyline.bindPopup(`
+    mainPolyline.bindPopup(`
     <div class="space-y-2.5 p-1 min-w-[260px] max-w-[320px] overflow-hidden box-border">
       <!-- Barre de déplacement & Zoom de la fenêtre popup -->
       <div class="popup-drag-bar flex items-center justify-between text-[11px] font-bold text-slate-300">
@@ -3394,17 +3503,21 @@ function renderTrackOnMap(track) {
     </div>
   `);
 
-  // Clic sur la trace : passer au tout premier plan pour faciliter la lecture
-  mainPolyline.on('click', () => {
-    if (track._borderPolyline) track._borderPolyline.bringToFront();
-    mainPolyline.bringToFront();
-  });
+    // Clic sur la trace : passer au tout premier plan pour faciliter la lecture
+    mainPolyline.on('click', () => {
+      if (track._borderPolyline) track._borderPolyline.bringToFront();
+      mainPolyline.bringToFront();
+    });
 
-  track._borderPolyline = borderPolyline;
-  track._mainPolyline = mainPolyline;
+    track._borderPolyline = borderPolyline;
+    track._mainPolyline = mainPolyline;
 
-  layerGroup.addLayer(borderPolyline);
-  layerGroup.addLayer(mainPolyline);
+    layerGroup.addLayer(borderPolyline);
+    layerGroup.addLayer(mainPolyline);
+  } else {
+    track._borderPolyline = null;
+    track._mainPolyline = null;
+  }
 
   // Marqueur Départ GÉANT
   if (track.points.length > 0) {
@@ -3548,7 +3661,21 @@ function prepareTracksForMqtt(tracks) {
         lat: Number(p.lat.toFixed(5)),
         lon: Number(p.lon.toFixed(5)),
         ele: Math.round(p.ele || 0)
-      }))
+      })),
+      waypoints: Array.isArray(t.waypoints)
+        ? t.waypoints.slice(0, 100).map(w => ({
+            id: w.id,
+            name: w.name,
+            icon: w.icon,
+            lat: Number(w.lat.toFixed(5)),
+            lon: Number(w.lon.toFixed(5)),
+            ele: Math.round(w.ele || 0),
+            desc: (w.desc || '').slice(0, 120),
+            source: 'gpx',
+            trackId: t.id,
+            trackName: t.name
+          }))
+        : []
     };
   });
 }
@@ -3729,9 +3856,10 @@ function renderTracksModalContent() {
           </button>
           <div class="min-w-0 flex-1">
             <div class="font-black text-white text-base truncate leading-tight">${track.name}</div>
-            <div class="flex items-center gap-2 mt-1 text-xs">
+            <div class="flex items-center flex-wrap gap-2 mt-1 text-xs">
               <span class="font-mono font-black text-emerald-400 bg-emerald-950/80 border border-emerald-500/40 px-2 py-0.5 rounded-lg">${track.totalDistance.toFixed(1)} km</span>
               <span class="font-mono font-bold text-slate-300 bg-slate-800 px-2 py-0.5 rounded-lg">+${Math.round(track.eleGain || 0)}m D+</span>
+              ${(Array.isArray(track.waypoints) && track.waypoints.length > 0) ? `<span class="font-mono font-bold text-amber-300 bg-amber-950/70 border border-amber-500/40 px-2 py-0.5 rounded-lg">📍 ${track.waypoints.length} WP</span>` : ''}
               <span class="text-slate-400 text-[11px] font-bold">(${track.color.name || 'Couleur'})</span>
             </div>
           </div>
@@ -4463,6 +4591,7 @@ function toggleTrackVisibility(trackId) {
     state.map.removeLayer(layer);
   }
   updateAllTrackOffsets();
+  renderAllWaypoints();
   saveHikeSessionToStorage();
   renderQuickTracksBar();
 }
@@ -4479,6 +4608,7 @@ function removeTrack(trackId) {
 
   state.tracks.splice(index, 1);
   updateAllTrackOffsets();
+  renderAllWaypoints();
   saveHikeSessionToStorage();
   updateProfileUI();
   renderQuickTracksBar();
@@ -4538,6 +4668,13 @@ function fitAllTracks() {
   state.tracks.forEach(t => {
     if (t.visible && t.points) {
       t.points.forEach(p => allPoints.push([p.lat, p.lon]));
+    }
+    if (t.visible && Array.isArray(t.waypoints)) {
+      t.waypoints.forEach(w => {
+        if (typeof w.lat === 'number' && typeof w.lon === 'number') {
+          allPoints.push([w.lat, w.lon]);
+        }
+      });
     }
   });
 
@@ -7794,7 +7931,10 @@ function handleIncomingMessage(data) {
         if (!exists) {
           state.waypoints.push(data.waypoint);
           saveWaypointsToStorage();
-          renderWaypointMarker(data.waypoint);
+          if (state.waypointsVisible !== false) {
+            renderWaypointMarker(data.waypoint);
+          }
+          if (typeof updateWaypointToggleButtonUI === 'function') updateWaypointToggleButtonUI();
           showToast(`📍 Nouveau repère partagé : ${data.waypoint.name}`, 'info');
         }
       }
@@ -7806,6 +7946,7 @@ function handleIncomingMessage(data) {
           state.waypointLayers.delete(data.waypointId);
         }
         saveWaypointsToStorage();
+        if (typeof updateWaypointToggleButtonUI === 'function') updateWaypointToggleButtonUI();
       }
     } else if (data.type === 'sync_tracks') {
       // Réception des traces GPX de la rando envoyées par Jean-Luc ou un participant
@@ -7830,6 +7971,9 @@ function handleIncomingMessage(data) {
             renderTrackOnMap(track);
           });
 
+          if (typeof renderAllWaypoints === 'function') {
+            try { renderAllWaypoints(); } catch (e) {}
+          }
           if (typeof updateAllTrackOffsets === 'function') {
             try { updateAllTrackOffsets(); } catch (e) {}
           }
@@ -7850,6 +7994,9 @@ function handleIncomingMessage(data) {
       state.tracks = [];
       state.trackLayers.clear();
       state.myUser.assignedTrackId = 'auto';
+      if (typeof renderAllWaypoints === 'function') {
+        try { renderAllWaypoints(); } catch (e) {}
+      }
 
       // 2. Effacer les autres participants (sauf Moi)
       state.otherUsers.forEach((u, id) => {
@@ -10977,16 +11124,81 @@ let pendingWaypointCoords = null;
 let selectedWptIcon = '🅿️';
 let selectedWptName = 'Parking';
 
+function getAllWaypoints() {
+  const userWpts = Array.isArray(state.waypoints)
+    ? state.waypoints.map(w => ({ ...w, source: w.source || 'user' }))
+    : [];
+  const gpxWpts = [];
+  if (Array.isArray(state.tracks)) {
+    state.tracks.forEach(t => {
+      if (t && t.visible !== false && Array.isArray(t.waypoints)) {
+        t.waypoints.forEach(w => {
+          gpxWpts.push({
+            ...w,
+            source: 'gpx',
+            trackId: w.trackId || t.id,
+            trackName: w.trackName || t.name
+          });
+        });
+      }
+    });
+  }
+  return [...userWpts, ...gpxWpts];
+}
+window.getAllWaypoints = getAllWaypoints;
+
+function updateWaypointToggleButtonUI() {
+  const btn = document.getElementById('btn-poi-wp');
+  const badge = document.getElementById('badge-poi-wp');
+  const count = getAllWaypoints().length;
+  const isActive = (state.waypointsVisible !== false) && count > 0;
+
+  if (btn) {
+    btn.classList.toggle('poi-quick-btn-active-wp', isActive);
+    btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+  }
+  if (badge) {
+    if (count > 0) {
+      badge.classList.remove('hidden');
+      badge.textContent = String(count);
+    } else {
+      badge.classList.add('hidden');
+      badge.textContent = '';
+    }
+  }
+}
+window.updateWaypointToggleButtonUI = updateWaypointToggleButtonUI;
+
+function toggleWaypointsVisibility() {
+  const allWpts = getAllWaypoints();
+  if (allWpts.length === 0) {
+    state.waypointsVisible = true;
+    updateWaypointToggleButtonUI();
+    showToast('📍 Aucun waypoint disponible (importez un GPX avec waypoints ou créez un repère 📍)', 'info');
+    return;
+  }
+
+  state.waypointsVisible = (state.waypointsVisible === false);
+  renderAllWaypoints();
+
+  if (state.waypointsVisible) {
+    showToast(`📍 ${allWpts.length} waypoint(s) affiché(s)`, 'success');
+  } else {
+    showToast(`📍 Waypoints masqués (${allWpts.length})`, 'info');
+  }
+}
+window.toggleWaypointsVisibility = toggleWaypointsVisibility;
+
 function loadWaypointsFromStorage() {
   try {
     const raw = localStorage.getItem(`rando_waypoints_${state.roomCode}`);
     if (raw) {
       state.waypoints = JSON.parse(raw) || [];
-      renderAllWaypoints();
     }
   } catch (e) {
     console.warn('[Waypoints] Erreur chargement:', e);
   }
+  renderAllWaypoints();
 }
 window.loadWaypointsFromStorage = loadWaypointsFromStorage;
 
@@ -11142,7 +11354,8 @@ function saveWaypointFromModal() {
 
   state.waypoints.push(wpt);
   saveWaypointsToStorage();
-  renderWaypointMarker(wpt);
+  state.waypointsVisible = true;
+  renderAllWaypoints();
   closeWaypointModal();
 
   if (share) {
@@ -11157,7 +11370,7 @@ function saveWaypointFromModal() {
 window.saveWaypointFromModal = saveWaypointFromModal;
 
 function copyWaypointCoords(wptId) {
-  const wpt = (state.waypoints || []).find(w => w.id === wptId);
+  const wpt = getAllWaypoints().find(w => w.id === wptId);
   if (!wpt) return;
   const cityLine = wpt.cityName ? `\nCommune : ${wpt.cityName}` : '';
   const altLine = (typeof wpt.ele === 'number' && wpt.ele > 0) ? `\nAltitude : ${Math.round(wpt.ele)} m` : '';
@@ -11167,16 +11380,18 @@ function copyWaypointCoords(wptId) {
 window.copyWaypointCoords = copyWaypointCoords;
 
 function renderWaypointMarker(wpt) {
-  if (!state.map || !wpt || typeof wpt.lat !== 'number' || typeof wpt.lon !== 'number') return;
+  if (!state.map || state.waypointsVisible === false || !wpt || typeof wpt.lat !== 'number' || typeof wpt.lon !== 'number') return;
 
   if (state.waypointLayers.has(wpt.id)) {
     try { state.map.removeLayer(state.waypointLayers.get(wpt.id)); } catch (e) {}
   }
 
+  const isGpxWpt = (wpt.source === 'gpx');
+
   const iconHtml = `
     <div class="waypoint-map-marker">
       <div style="font-size: 26px; line-height: 1; filter: drop-shadow(0 4px 6px rgba(0,0,0,0.6));">${wpt.icon || '📍'}</div>
-      <div class="waypoint-badge">${escapeHtml(wpt.name)}</div>
+      <div class="waypoint-badge${isGpxWpt ? ' waypoint-badge-gpx' : ''}">${escapeHtml(wpt.name)}</div>
     </div>
   `;
 
@@ -11187,7 +11402,7 @@ function renderWaypointMarker(wpt) {
     iconAnchor: [40, 25]
   });
 
-  const marker = L.marker([wpt.lat, wpt.lon], { icon: customIcon });
+  const marker = L.marker([wpt.lat, wpt.lon], { icon: customIcon, zIndexOffset: 500 });
 
   marker.on('click', () => {
     if (wpt.cityName === 'France' || wpt.cityName === 'Espagne' || wpt.cityName === 'Suisse' || wpt.cityName === 'Royaume-Uni' || wpt.cityName === 'Zone internationale') {
@@ -11204,6 +11419,26 @@ function renderWaypointMarker(wpt) {
     const ddStr = formatDD(wpt.lat, wpt.lon);
     const dmsStr = formatDMS(wpt.lat, wpt.lon);
     const utmStr = formatUTM(wpt.lat, wpt.lon);
+    const subtitle = isGpxWpt
+      ? `Waypoint GPX • ${escapeHtml(wpt.trackName || 'Parcours')}`
+      : `Créé par ${escapeHtml(wpt.author || 'Randonneur')}`;
+    const descBlock = wpt.desc
+      ? `<div class="rounded-xl bg-slate-900/90 border border-slate-700/80 px-2.5 py-2 text-[11px] text-slate-200 leading-snug break-words">${escapeHtml(wpt.desc)}</div>`
+      : '';
+    const actionsBlock = isGpxWpt
+      ? `<div class="pt-0.5">
+           <button type="button" onclick="copyWaypointCoords('${wpt.id}')" class="w-full py-2 px-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-emerald-300 border border-emerald-500/40 font-black text-xs cursor-pointer active:scale-95 transition">
+             📋 Copier GPS
+           </button>
+         </div>`
+      : `<div class="grid grid-cols-2 gap-1.5 pt-0.5">
+           <button type="button" onclick="copyWaypointCoords('${wpt.id}')" class="py-2 px-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-emerald-300 border border-emerald-500/40 font-black text-xs cursor-pointer active:scale-95 transition">
+             📋 Copier GPS
+           </button>
+           <button type="button" onclick="deleteWaypoint('${wpt.id}')" class="py-2 px-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs cursor-pointer active:scale-95 transition">
+             🗑️ Supprimer
+           </button>
+         </div>`;
 
     const popupContent = `
       <div class="space-y-2.5 text-slate-100 select-text" style="min-width: 240px;">
@@ -11211,10 +11446,11 @@ function renderWaypointMarker(wpt) {
           <span class="text-2xl leading-none shrink-0">${wpt.icon || '📍'}</span>
           <div class="min-w-0 flex-1">
             <div class="font-black text-base text-white leading-tight break-words">${escapeHtml(wpt.name)}</div>
-            <div class="text-[11px] text-slate-400 font-semibold mt-0.5">Créé par ${escapeHtml(wpt.author || 'Randonneur')}</div>
+            <div class="text-[11px] text-slate-400 font-semibold mt-0.5">${subtitle}</div>
           </div>
         </div>
         ${(distStr || altBadge) ? `<div class="flex flex-wrap items-center gap-1.5">${distStr}${altBadge}</div>` : ''}
+        ${descBlock}
         <div class="rounded-2xl bg-slate-950/90 border border-emerald-500/40 p-2.5 space-y-1 text-xs font-mono">
           <div class="flex items-baseline justify-between gap-2 text-sky-300 font-sans">
             <span class="text-[10px] font-black uppercase text-slate-400 shrink-0">Ville :</span>
@@ -11233,14 +11469,7 @@ function renderWaypointMarker(wpt) {
             <span class="font-bold text-amber-300 text-right select-all">${utmStr}</span>
           </div>
         </div>
-        <div class="grid grid-cols-2 gap-1.5 pt-0.5">
-          <button type="button" onclick="copyWaypointCoords('${wpt.id}')" class="py-2 px-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-emerald-300 border border-emerald-500/40 font-black text-xs cursor-pointer active:scale-95 transition">
-            📋 Copier GPS
-          </button>
-          <button type="button" onclick="deleteWaypoint('${wpt.id}')" class="py-2 px-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs cursor-pointer active:scale-95 transition">
-            🗑️ Supprimer
-          </button>
-        </div>
+        ${actionsBlock}
       </div>
     `;
     marker.bindPopup(popupContent).openPopup();
@@ -11263,15 +11492,19 @@ function renderWaypointMarker(wpt) {
 window.renderWaypointMarker = renderWaypointMarker;
 
 function renderAllWaypoints() {
-  if (!state.map) return;
+  if (!state.map) {
+    updateWaypointToggleButtonUI();
+    return;
+  }
   state.waypointLayers.forEach(l => {
     try { state.map.removeLayer(l); } catch(e) {}
   });
   state.waypointLayers.clear();
 
-  if (Array.isArray(state.waypoints)) {
-    state.waypoints.forEach(wpt => renderWaypointMarker(wpt));
+  if (state.waypointsVisible !== false) {
+    getAllWaypoints().forEach(wpt => renderWaypointMarker(wpt));
   }
+  updateWaypointToggleButtonUI();
 }
 window.renderAllWaypoints = renderAllWaypoints;
 
@@ -11284,6 +11517,7 @@ function deleteWaypoint(wptId) {
     state.waypointLayers.delete(wptId);
   }
   saveWaypointsToStorage();
+  updateWaypointToggleButtonUI();
 
   publishMessage({
     type: 'delete_waypoint',
@@ -12682,7 +12916,8 @@ function savePoiAsWaypoint(poiId, type) {
 
   state.waypoints.push(wpt);
   saveWaypointsToStorage();
-  renderWaypointMarker(wpt);
+  state.waypointsVisible = true;
+  renderAllWaypoints();
   showToast(`📍 Repère « ${name} » enregistré et partagé !`, 'success');
 
   publishMessage({

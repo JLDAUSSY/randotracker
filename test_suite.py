@@ -86,6 +86,7 @@ run_test("Presence du bouton fermer POI (#btn-poi-clear-all)", lambda: soup.find
 run_test("Presence du badge compteur Eau (#badge-poi-water)", lambda: soup.find(id='badge-poi-water') is not None)
 run_test("Presence du badge compteur Toilettes (#badge-poi-toilets)", lambda: soup.find(id='badge-poi-toilets') is not None)
 run_test("Presence du badge compteur DAE (#badge-poi-dae)", lambda: soup.find(id='badge-poi-dae') is not None)
+run_test("Presence du bouton Waypoints WP (#btn-poi-wp) et badge (#badge-poi-wp) à droite de DAE", lambda: soup.find(id='btn-poi-wp') is not None and soup.find(id='badge-poi-wp') is not None and html_text.find('id="btn-poi-dae"') < html_text.find('id="btn-poi-wp"') < html_text.find('id="btn-poi-clear-all"'))
 run_test("Presence du bouton d'arret du suivi dans le profil (#btn-stop-tracking-app)", lambda: soup.find(id='btn-stop-tracking-app') is not None)
 
 run_test("Presence de la barre inferieure .app-bottom-nav", lambda: soup.find('nav', class_='app-bottom-nav') is not None)
@@ -617,6 +618,8 @@ _gpx_body = js_text[_gpx_start:_gpx_end] if (_gpx_start != -1 and _gpx_end != -1
 run_test("Export GPX : Variables valides gpxXml/timestampStr et absence de gpxData/dateStr", lambda: bool(_gpx_body) and 'gpxXml' in _gpx_body and 'timestampStr' in _gpx_body and 'saveFileToDownloads' in _gpx_body and 'gpxData' not in _gpx_body and 'dateStr' not in _gpx_body)
 run_test("Carte Double-Tap Nord : Fonctions getNorthAngleDelta, isMapRotated et initMapDoubleTapNorthReset définies", lambda: 'function getNorthAngleDelta' in js_text and 'function isMapRotated' in js_text and 'function initMapDoubleTapNorthReset' in js_text)
 run_test("Carte Double-Tap Nord : Style #btn-map-compass.is-rotated défini dans CSS", lambda: '#btn-map-compass.is-rotated' in css_text)
+run_test("Waypoints POI : Style .poi-quick-btn-active-wp défini dans CSS", lambda: '.poi-quick-btn-active-wp' in css_text)
+run_test("Waypoints GPX : Extraction <wpt>, icônes et bascule WP (toggleWaypointsVisibility) définies dans app.js", lambda: 'function resolveGpxWaypointIconAndName' in js_text and 'function getAllWaypoints' in js_text and 'function updateWaypointToggleButtonUI' in js_text and 'function toggleWaypointsVisibility' in js_text and 'parsedWaypoints' in js_text and 'getElementsByTagNameNS' in js_text)
 
 # ----------------------------------------------------------------------
 # 6. TESTS DE LIVRAISON SERVEUR HTTP (LOCAL) & STATIQUES
@@ -1039,6 +1042,96 @@ try:
                         window.state.map.doubleClickZoom.enabled() === true;
              """))
     sim_driver.execute_script("delete window._testZoomBeforeNorth;")
+
+    # 10c. Validation Waypoints GPX (<wpt>) et Bouton Bascule WP (#btn-poi-wp)
+    test_btn("Waypoints GPX (<wpt>) : Extraction et affichage automatique avec icônes et badge WP",
+             lambda: sim_driver.execute_script("""
+                 window._prevWptCount = window.getAllWaypoints().length;
+                 const sampleGpx = `<?xml version="1.0" encoding="UTF-8"?>
+                 <gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+                   <wpt lat="43.1230" lon="5.7800">
+                     <ele>210</ele>
+                     <name>Source Claire</name>
+                     <sym>Water Source</sym>
+                   </wpt>
+                   <wpt lat="43.1250" lon="5.7820">
+                     <ele>480</ele>
+                     <name>Col Panorama</name>
+                     <desc>Belle vue</desc>
+                   </wpt>
+                   <trk>
+                     <name>Trace Test WP</name>
+                     <trkseg>
+                       <trkpt lat="43.1220" lon="5.7790"><ele>150</ele></trkpt>
+                       <trkpt lat="43.1260" lon="5.7830"><ele>490</ele></trkpt>
+                     </trkseg>
+                   </trk>
+                 </gpx>`;
+                 const parsed = window.parseGpxContent(sampleGpx, 'trace_test_wp.gpx');
+                 window._testParsedWp = parsed;
+                 window._testWpTrackId = parsed.id;
+                 window.addTrackToState(parsed);
+             """),
+             lambda: sim_driver.execute_script("""
+                 const parsed = window._testParsedWp;
+                 const btn = document.getElementById('btn-poi-wp');
+                 const badge = document.getElementById('badge-poi-wp');
+                 if (!parsed || !Array.isArray(parsed.waypoints) || parsed.waypoints.length !== 2) return false;
+                 if (parsed.waypoints[0].icon !== '💧' || parsed.waypoints[1].icon !== '⛰️') return false;
+                 const w0 = parsed.waypoints[0].id;
+                 const w1 = parsed.waypoints[1].id;
+                 return window.state.waypointLayers.has(w0) &&
+                        window.state.waypointLayers.has(w1) &&
+                        window.state.map.hasLayer(window.state.waypointLayers.get(w0)) &&
+                        Boolean(btn && btn.classList.contains('poi-quick-btn-active-wp')) &&
+                        Boolean(badge && badge.textContent === String(window._prevWptCount + 2));
+             """))
+
+    test_btn("Bouton WP (#btn-poi-wp) : 1er clic masque les waypoints sur la carte",
+             lambda: sim_click('btn-poi-wp'),
+             lambda: sim_driver.execute_script("""
+                 const btn = document.getElementById('btn-poi-wp');
+                 const badge = document.getElementById('badge-poi-wp');
+                 return window.state.waypointsVisible === false &&
+                        window.state.waypointLayers.size === 0 &&
+                        Boolean(btn && !btn.classList.contains('poi-quick-btn-active-wp')) &&
+                        Boolean(badge && !badge.classList.contains('hidden'));
+             """))
+
+    test_btn("Bouton WP (#btn-poi-wp) : 2e clic réaffiche les waypoints sur la carte",
+             lambda: sim_click('btn-poi-wp'),
+             lambda: sim_driver.execute_script("""
+                 const parsed = window._testParsedWp;
+                 const btn = document.getElementById('btn-poi-wp');
+                 const w0 = parsed.waypoints[0].id;
+                 const w1 = parsed.waypoints[1].id;
+                 return window.state.waypointsVisible === true &&
+                        window.state.waypointLayers.has(w0) &&
+                        window.state.waypointLayers.has(w1) &&
+                        window.state.map.hasLayer(window.state.waypointLayers.get(w0)) &&
+                        Boolean(btn && btn.classList.contains('poi-quick-btn-active-wp'));
+             """))
+
+    test_btn("Popup Waypoint GPX : Affiche nom, description, GPS (DMS) et UTM",
+             lambda: sim_driver.execute_script("""
+                 const w1 = window._testParsedWp.waypoints[1].id;
+                 const m = window.state.waypointLayers.get(w1);
+                 if (m) m.fire('click');
+             """),
+             lambda: sim_driver.execute_script("""
+                 const el = document.querySelector('.leaflet-popup-content');
+                 if (!el) return false;
+                 const txt = el.innerText;
+                 return txt.includes('Col Panorama') && txt.includes('Belle vue') && txt.includes('GPS (DMS)') && txt.includes('UTM');
+             """))
+
+    sim_driver.execute_script("""
+        if (window.state.map) window.state.map.closePopup();
+        if (window._testWpTrackId) window.removeTrack(window._testWpTrackId);
+        delete window._testWpTrackId;
+        delete window._testParsedWp;
+        delete window._prevWptCount;
+    """)
 
     # 11. Audit Logs DevTools
     sim_logs = sim_driver.get_log('browser')

@@ -58,7 +58,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1457919469523324" crossorigin="anonymous"></script>
 
   <!-- Custom Styles with Cache-Busting v120 -->
-  <link rel="stylesheet" href="styles.css?v=140" />
+  <link rel="stylesheet" href="styles.css?v=141" />
   <style>
     html, body {
       background-color: #020617 !important;
@@ -175,6 +175,11 @@
           <span class="text-sm">⚡</span>
           <span>DAE</span>
           <span id="badge-poi-dae" class="hidden px-1.5 py-0.2 rounded-full bg-rose-500 text-slate-950 text-[10px] font-black"></span>
+        </button>
+        <button type="button" id="btn-poi-wp" onclick="toggleWaypointsVisibility()" class="px-3 py-1.5 rounded-full bg-slate-900/95 hover:bg-slate-800 text-emerald-300 border-2 border-emerald-500/50 shadow-xl text-xs font-black flex items-center gap-1.5 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Afficher ou masquer les waypoints (GPX et repères)">
+          <span class="text-sm">📍</span>
+          <span>WP</span>
+          <span id="badge-poi-wp" class="hidden px-1.5 py-0.2 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-black"></span>
         </button>
         <button type="button" id="btn-poi-clear-all" onclick="clearAllNearbyPoi()" class="hidden px-2.5 py-1.5 rounded-full bg-red-950/90 hover:bg-red-900 text-red-300 border border-red-500/60 shadow-xl text-xs font-black items-center gap-1 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Masquer tous les points d'eau et toilettes">
           <i data-lucide="x" class="w-3.5 h-3.5"></i>
@@ -2383,6 +2388,6 @@
   </div>
 
   <!-- Main Application Script with Cache-Busting v130 -->
-  <script src="app.js?v=140"></script>
+  <script src="app.js?v=141"></script>
 </body>
 </html>
