@@ -58,7 +58,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1457919469523324" crossorigin="anonymous"></script>
 
   <!-- Custom Styles with Cache-Busting v120 -->
-  <link rel="stylesheet" href="styles.css?v=141" />
+  <link rel="stylesheet" href="styles.css?v=142" />
   <style>
     html, body {
       background-color: #020617 !important;
@@ -159,29 +159,29 @@
       <div id="city-search-results" class="hidden mt-1.5 bg-[#0d1e2e] border-2 border-slate-600 rounded-2xl shadow-2xl overflow-hidden max-h-72 overflow-y-auto flex flex-col divide-y divide-slate-700">
       </div>
 
-      <!-- BOUTONS FILTRES RAPIDES : EAU POTABLE & TOILETTES (Solution 1) -->
-      <div id="poi-quick-bar" class="flex items-center gap-2 mt-2 select-none overflow-x-auto no-scrollbar py-0.5">
-        <button type="button" id="btn-poi-water" onclick="toggleNearbyPoi('water')" class="px-3 py-1.5 rounded-full bg-slate-900/95 hover:bg-slate-800 text-sky-300 border-2 border-sky-500/50 shadow-xl text-xs font-black flex items-center gap-1.5 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Rechercher les points d'eau potable à proximité">
-          <span class="text-sm">🚰</span>
+      <!-- BOUTONS FILTRES RAPIDES : EAU POTABLE, WC, DAE & WP -->
+      <div id="poi-quick-bar" class="flex items-center gap-1 mt-2 select-none overflow-x-auto no-scrollbar py-0.5">
+        <button type="button" id="btn-poi-water" onclick="toggleNearbyPoi('water')" class="px-2 py-1 rounded-full bg-slate-900/95 hover:bg-slate-800 text-sky-300 border-2 border-sky-500/50 shadow-xl text-[11px] font-black flex items-center gap-1 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Rechercher les points d'eau potable à proximité">
+          <span class="text-xs">🚰</span>
           <span>Eau potable</span>
-          <span id="badge-poi-water" class="hidden px-1.5 py-0.2 rounded-full bg-sky-500 text-slate-950 text-[10px] font-black"></span>
+          <span id="badge-poi-water" class="hidden px-1 py-0.2 rounded-full bg-sky-500 text-slate-950 text-[10px] font-black"></span>
         </button>
-        <button type="button" id="btn-poi-toilets" onclick="toggleNearbyPoi('toilets')" class="px-3 py-1.5 rounded-full bg-slate-900/95 hover:bg-slate-800 text-amber-300 border-2 border-amber-500/50 shadow-xl text-xs font-black flex items-center gap-1.5 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Rechercher les toilettes publiques à proximité">
-          <span class="text-sm">🚻</span>
-          <span>Toilettes</span>
-          <span id="badge-poi-toilets" class="hidden px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black"></span>
+        <button type="button" id="btn-poi-toilets" onclick="toggleNearbyPoi('toilets')" class="px-2 py-1 rounded-full bg-slate-900/95 hover:bg-slate-800 text-amber-300 border-2 border-amber-500/50 shadow-xl text-[11px] font-black flex items-center gap-1 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Rechercher les toilettes publiques (WC) à proximité">
+          <span class="text-xs">🚻</span>
+          <span>WC</span>
+          <span id="badge-poi-toilets" class="hidden px-1 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black"></span>
         </button>
-        <button type="button" id="btn-poi-dae" onclick="toggleNearbyPoi('dae')" class="px-3 py-1.5 rounded-full bg-slate-900/95 hover:bg-slate-800 text-rose-300 border-2 border-rose-500/50 shadow-xl text-xs font-black flex items-center gap-1.5 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Rechercher les défibrillateurs (DAE) à proximité">
-          <span class="text-sm">⚡</span>
+        <button type="button" id="btn-poi-dae" onclick="toggleNearbyPoi('dae')" class="px-2 py-1 rounded-full bg-slate-900/95 hover:bg-slate-800 text-rose-300 border-2 border-rose-500/50 shadow-xl text-[11px] font-black flex items-center gap-1 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Rechercher les défibrillateurs (DAE) à proximité">
+          <span class="text-xs">⚡</span>
           <span>DAE</span>
-          <span id="badge-poi-dae" class="hidden px-1.5 py-0.2 rounded-full bg-rose-500 text-slate-950 text-[10px] font-black"></span>
+          <span id="badge-poi-dae" class="hidden px-1 py-0.2 rounded-full bg-rose-500 text-slate-950 text-[10px] font-black"></span>
         </button>
-        <button type="button" id="btn-poi-wp" onclick="toggleWaypointsVisibility()" class="px-3 py-1.5 rounded-full bg-slate-900/95 hover:bg-slate-800 text-emerald-300 border-2 border-emerald-500/50 shadow-xl text-xs font-black flex items-center gap-1.5 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Afficher ou masquer les waypoints (GPX et repères)">
-          <span class="text-sm">📍</span>
+        <button type="button" id="btn-poi-wp" onclick="toggleWaypointsVisibility()" class="px-2 py-1 rounded-full bg-slate-900/95 hover:bg-slate-800 text-emerald-300 border-2 border-emerald-500/50 shadow-xl text-[11px] font-black flex items-center gap-1 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Afficher ou masquer les waypoints (GPX et repères)">
+          <span class="text-xs">📍</span>
           <span>WP</span>
-          <span id="badge-poi-wp" class="hidden px-1.5 py-0.2 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-black"></span>
+          <span id="badge-poi-wp" class="hidden px-1 py-0.2 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-black"></span>
         </button>
-        <button type="button" id="btn-poi-clear-all" onclick="clearAllNearbyPoi()" class="hidden px-2.5 py-1.5 rounded-full bg-red-950/90 hover:bg-red-900 text-red-300 border border-red-500/60 shadow-xl text-xs font-black items-center gap-1 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Masquer tous les points d'eau et toilettes">
+        <button type="button" id="btn-poi-clear-all" onclick="clearAllNearbyPoi()" class="hidden px-2 py-1 rounded-full bg-red-950/90 hover:bg-red-900 text-red-300 border border-red-500/60 shadow-xl text-[11px] font-black items-center gap-0.5 backdrop-blur-md transition active:scale-95 cursor-pointer shrink-0" title="Masquer tous les points d'eau, WC et DAE">
           <i data-lucide="x" class="w-3.5 h-3.5"></i>
           <span>Fermer</span>
         </button>
@@ -2388,6 +2388,6 @@
   </div>
 
   <!-- Main Application Script with Cache-Busting v130 -->
-  <script src="app.js?v=141"></script>
+  <script src="app.js?v=142"></script>
 </body>
 </html>

@@ -87,6 +87,7 @@ run_test("Presence du badge compteur Eau (#badge-poi-water)", lambda: soup.find(
 run_test("Presence du badge compteur Toilettes (#badge-poi-toilets)", lambda: soup.find(id='badge-poi-toilets') is not None)
 run_test("Presence du badge compteur DAE (#badge-poi-dae)", lambda: soup.find(id='badge-poi-dae') is not None)
 run_test("Presence du bouton Waypoints WP (#btn-poi-wp) et badge (#badge-poi-wp) à droite de DAE", lambda: soup.find(id='btn-poi-wp') is not None and soup.find(id='badge-poi-wp') is not None and html_text.find('id="btn-poi-dae"') < html_text.find('id="btn-poi-wp"') < html_text.find('id="btn-poi-clear-all"'))
+run_test("Libellé compact WC sur #btn-poi-toilets (sans Toilettes)", lambda: soup.find(id='btn-poi-toilets') is not None and 'WC' in soup.find(id='btn-poi-toilets').get_text() and 'Toilettes' not in soup.find(id='btn-poi-toilets').get_text())
 run_test("Presence du bouton d'arret du suivi dans le profil (#btn-stop-tracking-app)", lambda: soup.find(id='btn-stop-tracking-app') is not None)
 
 run_test("Presence de la barre inferieure .app-bottom-nav", lambda: soup.find('nav', class_='app-bottom-nav') is not None)
@@ -1131,6 +1132,40 @@ try:
         delete window._testWpTrackId;
         delete window._testParsedWp;
         delete window._prevWptCount;
+    """)
+
+    test_btn("Barre POI Compacte (412px) : Eau potable, WC, DAE et WP (+badge) tiennent sans coupure",
+             lambda: sim_driver.execute_script("""
+                 const badgeWp = document.getElementById('badge-poi-wp');
+                 window._savedWpBadgeHidden = badgeWp ? badgeWp.classList.contains('hidden') : true;
+                 window._savedWpBadgeText = badgeWp ? badgeWp.textContent : '';
+                 if (badgeWp) {
+                     badgeWp.classList.remove('hidden');
+                     badgeWp.textContent = '12';
+                 }
+             """),
+             lambda: sim_driver.execute_script("""
+                 const w = document.getElementById('btn-poi-water');
+                 const wc = document.getElementById('btn-poi-toilets');
+                 const d = document.getElementById('btn-poi-dae');
+                 const wp = document.getElementById('btn-poi-wp');
+                 if (!w || !wc || !d || !wp) return false;
+                 const rw = w.getBoundingClientRect();
+                 const rwc = wc.getBoundingClientRect();
+                 const rd = d.getBoundingClientRect();
+                 const rwp = wp.getBoundingClientRect();
+                 return rw.width > 0 && rwc.width > 0 && rd.width > 0 && rwp.width > 0 &&
+                        rwp.right <= window.innerWidth &&
+                        rw.left >= 0 && rw.right <= rwc.left && rwc.right <= rd.left && rd.right <= rwp.left;
+             """))
+    sim_driver.execute_script("""
+        const badgeWp = document.getElementById('badge-poi-wp');
+        if (badgeWp) {
+            if (window._savedWpBadgeHidden) badgeWp.classList.add('hidden');
+            badgeWp.textContent = window._savedWpBadgeText || '';
+        }
+        delete window._savedWpBadgeHidden;
+        delete window._savedWpBadgeText;
     """)
 
     # 11. Audit Logs DevTools
