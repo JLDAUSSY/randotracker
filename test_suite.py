@@ -611,6 +611,12 @@ run_test("Enregistreur de Trace : Ajout de points GPS (addPointToRecordedTrack) 
 run_test("Enregistreur de Trace : Persistance locale (saveRecordedTrackToStorage & loadRecordedTrackFromStorage)", lambda: 'saveRecordedTrackToStorage' in js_text and 'loadRecordedTrackFromStorage' in js_text and 'rando_recorded_track_v1' in js_text)
 run_test("Enregistreur de Trace : Échappement XML sécurisé (escapeXml) défini dans app.js", lambda: 'function escapeXml' in js_text)
 run_test("Enregistreur de Trace : Insertion des waypoints dans le GPX (<wpt lat= ... <sym>)", lambda: '<wpt lat="' in js_text and '<sym>' in js_text and 'state.waypoints' in js_text)
+_gpx_start = js_text.find('async function exportRecordedGpx()')
+_gpx_end = js_text.find('async function confirmResetRecordedTrack()', _gpx_start)
+_gpx_body = js_text[_gpx_start:_gpx_end] if (_gpx_start != -1 and _gpx_end != -1) else ''
+run_test("Export GPX : Variables valides gpxXml/timestampStr et absence de gpxData/dateStr", lambda: bool(_gpx_body) and 'gpxXml' in _gpx_body and 'timestampStr' in _gpx_body and 'saveFileToDownloads' in _gpx_body and 'gpxData' not in _gpx_body and 'dateStr' not in _gpx_body)
+run_test("Carte Double-Tap Nord : Fonctions getNorthAngleDelta, isMapRotated et initMapDoubleTapNorthReset définies", lambda: 'function getNorthAngleDelta' in js_text and 'function isMapRotated' in js_text and 'function initMapDoubleTapNorthReset' in js_text)
+run_test("Carte Double-Tap Nord : Style #btn-map-compass.is-rotated défini dans CSS", lambda: '#btn-map-compass.is-rotated' in css_text)
 
 # ----------------------------------------------------------------------
 # 6. TESTS DE LIVRAISON SERVEUR HTTP (LOCAL) & STATIQUES
@@ -942,6 +948,97 @@ try:
         'user-popup-city-' in sim_driver.execute_script("return document.getElementById('test-user-popup-container').innerHTML;")
     ))
     sim_driver.execute_script("const el = document.getElementById('test-user-popup-container'); if (el) el.remove();")
+
+    # 10b. Validation Export GPX Natif & Double-Tap / Double-Clic Retour Nord
+    sim_driver.execute_script("""
+        window._savedRecPoints = (window.state.recording && window.state.recording.points) ? [...window.state.recording.points] : [];
+        window._savedRecDist = window.state.recording ? window.state.recording.totalDistance : 0;
+        window._savedRecEle = window.state.recording ? window.state.recording.eleGain : 0;
+        window._savedCityName = window.state.myUser ? window.state.myUser.cityName : '';
+        window._hadAndroidBridge = Object.prototype.hasOwnProperty.call(window, 'AndroidBridge');
+        window._prevAndroidBridge = window.AndroidBridge;
+    """)
+    test_btn("Export GPX Natif : saveFileToDownloads reçoit un GPX 1.1 Base64 UTF-8 valide",
+             lambda: (
+                 sim_driver.execute_script("""
+                     window._testGpxExport = null;
+                     window.state.myUser.cityName = 'Toulon';
+                     window.state.recording.points = [
+                         { lat: 43.12244, lon: 5.77957, ele: 120, time: Date.now() - 60000 },
+                         { lat: 43.12350, lon: 5.78050, ele: 135, time: Date.now() }
+                     ];
+                     window.state.recording.totalDistance = 0.15;
+                     window.state.recording.eleGain = 15;
+                     window.AndroidBridge = {
+                         saveFileToDownloads: function(b64, name, mime) {
+                             window._testGpxExport = { b64, name, mime };
+                         }
+                     };
+                     window.exportRecordedGpx();
+                 """),
+                 time.sleep(0.3)
+             ),
+             lambda: sim_driver.execute_script("""
+                 const res = window._testGpxExport;
+                 if (!res || !res.name || !res.name.endsWith('.gpx') || res.mime !== 'application/gpx+xml') return false;
+                 try {
+                     const bin = atob(res.b64);
+                     const bytes = new Uint8Array(bin.length);
+                     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                     const decoded = new TextDecoder('utf-8').decode(bytes);
+                     return decoded.includes('<gpx version="1.1"') && decoded.includes('<trkpt');
+                 } catch (e) {
+                     return false;
+                 }
+             """))
+    sim_driver.execute_script("""
+        if (window.state && window.state.recording) {
+            window.state.recording.points = window._savedRecPoints || [];
+            window.state.recording.totalDistance = window._savedRecDist || 0;
+            window.state.recording.eleGain = window._savedRecEle || 0;
+        }
+        if (window.state && window.state.myUser) {
+            window.state.myUser.cityName = window._savedCityName || '';
+        }
+        if (window._hadAndroidBridge) {
+            window.AndroidBridge = window._prevAndroidBridge;
+        } else {
+            delete window.AndroidBridge;
+        }
+        delete window._testGpxExport;
+        delete window._savedRecPoints;
+        delete window._savedRecDist;
+        delete window._savedRecEle;
+        delete window._savedCityName;
+        delete window._hadAndroidBridge;
+        delete window._prevAndroidBridge;
+    """)
+
+    test_btn("Carte Orientée (45°) : doubleClickZoom suspendu et boussole marquée .is-rotated",
+             lambda: sim_driver.execute_script("""
+                 window._testZoomBeforeNorth = window.state.map.getZoom();
+                 window.state.map.setBearing(45);
+             """),
+             lambda: sim_driver.execute_script("""
+                 const fab = document.getElementById('btn-map-compass');
+                 return window.isMapRotated() === true &&
+                        window.state.map.doubleClickZoom.enabled() === false &&
+                        Boolean(fab && fab.classList.contains('is-rotated'));
+             """))
+
+    test_btn("Double-Clic / Double-Tap Retour Nord : Réaligne à 0° sans zoom parasite et réactive doubleClickZoom",
+             lambda: (
+                 sim_driver.execute_script("window.state.map.fire('dblclick');"),
+                 time.sleep(0.7)
+             ),
+             lambda: sim_driver.execute_script("""
+                 const fab = document.getElementById('btn-map-compass');
+                 return window.isMapRotated() === false &&
+                        window.state.map.getZoom() === window._testZoomBeforeNorth &&
+                        Boolean(fab && !fab.classList.contains('is-rotated')) &&
+                        window.state.map.doubleClickZoom.enabled() === true;
+             """))
+    sim_driver.execute_script("delete window._testZoomBeforeNorth;")
 
     # 11. Audit Logs DevTools
     sim_logs = sim_driver.get_log('browser')

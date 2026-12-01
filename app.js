@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.26 (65) • Cache v139`,
+        `Version : v1.4.26 (65) • Cache v140`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -2732,7 +2732,19 @@ function initMap() {
       state.mapBearing = bearing;
       updateCompassRotation(bearing);
     });
+
+    // Double-clic souris / desktop : réaligner le Nord en haut si la carte est tournée
+    state.map.on('dblclick', (e) => {
+      if (Date.now() - lastMapNorthResetTime < 500) return;
+      if (isMapRotated()) {
+        if (e && e.originalEvent && typeof e.originalEvent.preventDefault === 'function') {
+          e.originalEvent.preventDefault();
+        }
+        resetMapNorth();
+      }
+    });
   }
+  initMapDoubleTapNorthReset();
 
   L.control.zoom({ position: 'bottomright' }).addTo(state.map);
 
@@ -4184,7 +4196,7 @@ async function exportRecordedGpx() {
     gpxXml += `  <trk>\n`;
     gpxXml += `    <name>${escapeXml(trackTitle)}</name>\n`;
     const wptCountStr = waypoints.length > 0 ? ` (${waypoints.length} repère(s))` : '';
-    gpxXml += `    <desc>Trace enregistrée par ${escapeXml(state.myUser.name || 'Randonneur')} avec RandoTracker (${(state.recording.totalDistance || 0).toFixed(2)} km, +${Math.round(state.recording.eleGain || 0)}m)${escapeXml(wptCountStr)}</desc>\n`;
+    gpxXml += `    <desc>Trace enregistrée par ${escapeXml((state.myUser && state.myUser.name) || 'Randonneur')} avec RandoTracker (${(state.recording.totalDistance || 0).toFixed(2)} km, +${Math.round(state.recording.eleGain || 0)}m)${escapeXml(wptCountStr)}</desc>\n`;
     gpxXml += `    <type>Hiking</type>\n`;
     gpxXml += `    <trkseg>\n`;
 
@@ -4210,7 +4222,25 @@ async function exportRecordedGpx() {
   const blob = new Blob([gpxXml], { type: 'application/gpx+xml;charset=utf-8' });
   const wptTextSummary = waypoints.length > 0 ? ` et ${waypoints.length} repère(s)` : '';
 
-  // 1. Partage natif mobile via Web Share API avec fichier
+  // 1. Si on est dans l'appli Android native avec le pont Java : envoi DIRECT dans Téléchargements via MediaStore
+  if (window.AndroidBridge && typeof window.AndroidBridge.saveFileToDownloads === 'function') {
+    try {
+      const utf8Bytes = new TextEncoder().encode(gpxXml);
+      let binary = '';
+      const chunkSize = 0x8000;
+      for (let i = 0; i < utf8Bytes.length; i += chunkSize) {
+        binary += String.fromCharCode.apply(null, utf8Bytes.subarray(i, i + chunkSize));
+      }
+      const base64 = btoa(binary);
+      window.AndroidBridge.saveFileToDownloads(base64, fileName, 'application/gpx+xml');
+      showToast(`Fichier GPX enregistré dans Téléchargements : ${fileName}`, 'success');
+      return;
+    } catch (err) {
+      console.warn('[GPX Export Native]', err);
+    }
+  }
+
+  // 2. Partage natif mobile via Web Share API avec fichier
   let shared = false;
   if (navigator.canShare) {
     try {
@@ -4218,7 +4248,7 @@ async function exportRecordedGpx() {
       if (navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],
-          title: `Trace & Repères GPX RandoTracker - ${dateStr}`,
+          title: `Trace & Repères GPX RandoTracker - ${timestampStr}`,
           text: `Voici ma trace de randonnée (${(state.recording.totalDistance || 0).toFixed(2)} km, +${Math.round(state.recording.eleGain || 0)}m)${wptTextSummary} enregistrée avec RandoTracker.`
         });
         shared = true;
@@ -4234,20 +4264,10 @@ async function exportRecordedGpx() {
     }
   }
 
-  // 2. Téléchargement direct ou pont natif Android
+  // 3. Téléchargement direct navigateur (fallback)
   if (!shared) {
-    if (window.AndroidBridge && typeof window.AndroidBridge.saveFileToDownloads === 'function') {
-      try {
-        const base64 = btoa(unescape(encodeURIComponent(gpxData)));
-        window.AndroidBridge.saveFileToDownloads(base64, fileName, 'application/gpx+xml');
-        showToast(`Fichier GPX envoyé dans Téléchargements : ${fileName}`, 'success');
-        return;
-      } catch(err) {
-        console.warn('[GPX Export Native]', err);
-      }
-    }
     try {
-      const octetBlob = new Blob([gpxData], { type: 'application/octet-stream' });
+      const octetBlob = new Blob([gpxXml], { type: 'application/octet-stream' });
       const url = URL.createObjectURL(octetBlob);
       const a = document.createElement('a');
       a.style.display = 'none';
@@ -10499,13 +10519,40 @@ function stopCompassListener() {
 }
 window.stopCompassListener = stopCompassListener;
 
+let lastMapNorthResetTime = 0;
+let northZoomReenableTimer = null;
+let isResettingMapNorth = false;
+
+function getNorthAngleDelta(bearing) {
+  let b = bearing;
+  if (typeof b !== 'number' || isNaN(b)) {
+    b = (state.map && typeof state.map.getBearing === 'function')
+      ? state.map.getBearing()
+      : (state.mapBearing || 0);
+  }
+  const norm = ((b % 360) + 360) % 360;
+  return Math.min(norm, 360 - norm);
+}
+
+function isMapRotated(bearing) {
+  return getNorthAngleDelta(bearing) > 1;
+}
+window.getNorthAngleDelta = getNorthAngleDelta;
+window.isMapRotated = isMapRotated;
+
 function updateCompassRotation(bearing) {
   state.mapBearing = bearing || 0;
+  const rotated = isMapRotated(state.mapBearing);
+
   // Rotation de la petite boussole FAB pour pointer vers le Nord de la carte
   const icon = document.getElementById('compass-fab-icon');
   if (icon) {
     icon.style.transformOrigin = '19px 19px';
     icon.style.transform = `rotate(${-state.mapBearing}deg)`;
+  }
+  const compassFab = document.getElementById('btn-map-compass');
+  if (compassFab) {
+    compassFab.classList.toggle('is-rotated', rotated);
   }
   // Rotation de l'aiguille de la grande boussole détaillée (3 cm)
   const largeNeedle = document.getElementById('large-compass-needle');
@@ -10521,24 +10568,184 @@ function updateCompassRotation(bearing) {
   }
   const resetBtn = document.getElementById('btn-reset-map-north');
   if (resetBtn) {
-    if (Math.abs(state.mapBearing) > 1) {
+    if (rotated) {
       resetBtn.classList.remove('hidden');
     } else {
       resetBtn.classList.add('hidden');
     }
   }
+
+  // Suspendre le doubleClickZoom tant que la carte est tournée (réservé au retour Nord par double-tap)
+  if (state.map && state.map.doubleClickZoom) {
+    if (rotated) {
+      if (!isResettingMapNorth && northZoomReenableTimer) {
+        clearTimeout(northZoomReenableTimer);
+        northZoomReenableTimer = null;
+      }
+      if (typeof state.map.doubleClickZoom.disable === 'function') {
+        state.map.doubleClickZoom.disable();
+      }
+    } else if (Date.now() - lastMapNorthResetTime >= 450) {
+      if (typeof state.map.doubleClickZoom.enable === 'function') {
+        state.map.doubleClickZoom.enable();
+      }
+    }
+  }
 }
 window.updateCompassRotation = updateCompassRotation;
 
-function resetMapNorth() {
-  if (state.map && typeof state.map.setBearing === 'function') {
-    state.map.setBearing(0);
+function resetMapNorth(options = {}) {
+  const shouldAnimate = options.animate !== false;
+  lastMapNorthResetTime = Date.now();
+
+  if (northZoomReenableTimer) {
+    clearTimeout(northZoomReenableTimer);
+    northZoomReenableTimer = null;
   }
-  state.mapBearing = 0;
-  updateCompassRotation(0);
+  if (state.map && state.map.doubleClickZoom && typeof state.map.doubleClickZoom.disable === 'function') {
+    state.map.doubleClickZoom.disable();
+  }
+
+  isResettingMapNorth = shouldAnimate;
+
+  if (state.map && typeof state.map.setBearing === 'function') {
+    if (shouldAnimate) {
+      state.map.setBearing(0, { animate: true, duration: 0.35 });
+    } else {
+      state.map.setBearing(0);
+    }
+  }
+
+  if (!shouldAnimate) {
+    state.mapBearing = 0;
+    updateCompassRotation(0);
+  }
+
   showToast('🧭 Carte réalignée au Nord (0°)', 'info');
+
+  northZoomReenableTimer = setTimeout(() => {
+    northZoomReenableTimer = null;
+    isResettingMapNorth = false;
+    if (state.map && !isMapRotated()) {
+      state.mapBearing = 0;
+      updateCompassRotation(0);
+      if (state.map.doubleClickZoom && typeof state.map.doubleClickZoom.enable === 'function') {
+        state.map.doubleClickZoom.enable();
+      }
+    }
+  }, shouldAnimate ? 550 : 450);
 }
 window.resetMapNorth = resetMapNorth;
+
+function initMapDoubleTapNorthReset() {
+  const container = (state.map && typeof state.map.getContainer === 'function')
+    ? state.map.getContainer()
+    : null;
+  if (!container || container.dataset.doubleTapNorthInit) return;
+  container.dataset.doubleTapNorthInit = 'true';
+
+  const isInteractiveMapUiTarget = (el) => {
+    if (!el || typeof el.closest !== 'function') return false;
+    return !!el.closest('.leaflet-control, .leaflet-popup, .leaflet-marker-icon, .map-fab-container, button, a, input, select, textarea');
+  };
+
+  let lastTapTime = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+  let touchStartTime = 0;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchMoved = false;
+  let hadMultiTouch = false;
+  let lastMultiTouchEndTime = 0;
+  let ignoreGesture = false;
+
+  container.addEventListener('touchstart', (e) => {
+    if (e.touches && e.touches.length > 1) {
+      hadMultiTouch = true;
+      isResettingMapNorth = false;
+      lastTapTime = 0;
+      return;
+    }
+    if (isInteractiveMapUiTarget(e.target)) {
+      ignoreGesture = true;
+      lastTapTime = 0;
+      return;
+    }
+    const t = e.touches && e.touches[0];
+    if (!t) return;
+    ignoreGesture = false;
+    touchMoved = false;
+    touchStartTime = Date.now();
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+  }, { passive: true });
+
+  container.addEventListener('touchmove', (e) => {
+    if (e.touches && e.touches.length > 1) {
+      hadMultiTouch = true;
+      isResettingMapNorth = false;
+      lastTapTime = 0;
+      return;
+    }
+    if (touchMoved || ignoreGesture) return;
+    const t = e.touches && e.touches[0];
+    if (!t) return;
+    if (Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY) > 20) {
+      touchMoved = true;
+    }
+  }, { passive: true });
+
+  container.addEventListener('touchcancel', () => {
+    hadMultiTouch = false;
+    touchMoved = true;
+    ignoreGesture = false;
+    lastTapTime = 0;
+  }, { passive: true });
+
+  container.addEventListener('touchend', (e) => {
+    if (e.touches && e.touches.length > 0) {
+      return;
+    }
+    if (hadMultiTouch) {
+      hadMultiTouch = false;
+      lastMultiTouchEndTime = Date.now();
+      lastTapTime = 0;
+      return;
+    }
+    if (ignoreGesture || touchMoved || isInteractiveMapUiTarget(e.target)) {
+      ignoreGesture = false;
+      lastTapTime = 0;
+      return;
+    }
+    const now = Date.now();
+    if (now - lastMultiTouchEndTime < 250 || now - touchStartTime > 300) {
+      lastTapTime = 0;
+      return;
+    }
+    const t = e.changedTouches && e.changedTouches[0];
+    if (!t) return;
+    const endX = t.clientX;
+    const endY = t.clientY;
+
+    // Si la carte est déjà orientée au Nord, préserver le double-tap zoom standard
+    if (!isMapRotated()) {
+      lastTapTime = 0;
+      return;
+    }
+
+    if (lastTapTime > 0 && (now - lastTapTime) <= 350 && Math.hypot(endX - lastTapX, endY - lastTapY) <= 45) {
+      lastTapTime = 0;
+      if (e.cancelable) e.preventDefault();
+      resetMapNorth();
+    } else {
+      lastTapTime = now;
+      lastTapX = endX;
+      lastTapY = endY;
+    }
+  }, { passive: false });
+}
+window.initMapDoubleTapNorthReset = initMapDoubleTapNorthReset;
 
 // ============================================================================
 // GESTION DE LA BOUSSOLE TRANSLUCIDE, DÉPLAÇABLE AVEC ZOOM CARTE ACTIF
@@ -10725,7 +10932,7 @@ function toggleLargeCompass(forceShow) {
     updateCompassRotation(currentBearing);
   } else {
     overlay.classList.add('hidden');
-    if (!state.mapBearing || Math.abs(state.mapBearing) < 0.5) {
+    if (!isMapRotated()) {
       stopCompassListener();
     }
   }
@@ -10735,7 +10942,7 @@ window.toggleLargeCompass = toggleLargeCompass;
 function updateCompassDisplay(heading) {
   state.compassHeading = heading;
   // Si la carte n'est pas tournée par deux doigts, la petite et la grande boussole suivent le cap du téléphone
-  if (!state.mapBearing || Math.abs(state.mapBearing) < 0.5) {
+  if (!isMapRotated()) {
     const icon = document.getElementById('compass-fab-icon');
     if (icon) {
       icon.style.transformOrigin = '19px 19px';
