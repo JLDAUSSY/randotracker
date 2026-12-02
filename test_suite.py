@@ -621,6 +621,12 @@ run_test("Carte Double-Tap Nord : Fonctions getNorthAngleDelta, isMapRotated et 
 run_test("Carte Double-Tap Nord : Style #btn-map-compass.is-rotated défini dans CSS", lambda: '#btn-map-compass.is-rotated' in css_text)
 run_test("Waypoints POI : Style .poi-quick-btn-active-wp défini dans CSS", lambda: '.poi-quick-btn-active-wp' in css_text)
 run_test("Waypoints GPX : Extraction <wpt>, icônes et bascule WP (toggleWaypointsVisibility) définies dans app.js", lambda: 'function resolveGpxWaypointIconAndName' in js_text and 'function getAllWaypoints' in js_text and 'function updateWaypointToggleButtonUI' in js_text and 'function toggleWaypointsVisibility' in js_text and 'parsedWaypoints' in js_text and 'getElementsByTagNameNS' in js_text)
+_prep_start = js_text.find('function prepareTracksForMqtt(tracks)')
+_prep_end = js_text.find('window.prepareTracksForMqtt = prepareTracksForMqtt;', _prep_start)
+_prep_body = js_text[_prep_start:_prep_end] if (_prep_start != -1 and _prep_end != -1) else ''
+run_test("Partage MQTT Traces : prepareTracksForMqtt transmet eleGain, minEle, maxEle et distanceFromStart", lambda: bool(_prep_body) and 'eleGain' in _prep_body and 'minEle' in _prep_body and 'maxEle' in _prep_body and 'distanceFromStart' in _prep_body and 'totalEleGain' not in _prep_body)
+run_test("Partage MQTT Traces : Aucun envoi sync_tracks avec state.tracks brut (toujours prepareTracksForMqtt)", lambda: not bool(re.search(r'tracks:\s*state\.tracks(?!\.map)\b', js_text)))
+run_test("Profil Altimétrique Anti-Saut : normalizeTrackMetrics, refreshElevationUserMarker, animation false et update('none')", lambda: 'function normalizeTrackMetrics' in js_text and 'function refreshElevationUserMarker' in js_text and 'animation: false' in js_text and "state.chartInstance.update('none')" in js_text)
 
 # ----------------------------------------------------------------------
 # 6. TESTS DE LIVRAISON SERVEUR HTTP (LOCAL) & STATIQUES
@@ -1166,6 +1172,93 @@ try:
         }
         delete window._savedWpBadgeHidden;
         delete window._savedWpBadgeText;
+    """)
+
+    # 10d. Validation Partage 3 Traces avec Dénivelé & Suppression Sauts de Courbe
+    test_btn("Partage MQTT 3 Traces : Remplace ancienne trace plate et préserve D+ / altitudes / courbes",
+             lambda: sim_driver.execute_script("""
+                 const legacyFlat = {
+                     id: 'legacy_flat_track',
+                     name: 'Ancienne Trace Plate',
+                     totalDistance: 2.0,
+                     eleGain: 0,
+                     minEle: 0,
+                     maxEle: 0,
+                     visible: true,
+                     color: { name: 'Bleu', hex: '#3b82f6' },
+                     points: [
+                         { lat: 43.120, lon: 5.780, ele: 0, distanceFromStart: 0 },
+                         { lat: 43.130, lon: 5.790, ele: 0, distanceFromStart: 2.0 }
+                     ]
+                 };
+                 window.state.tracks = [legacyFlat];
+
+                 const buildMockTrack = (idx) => {
+                     const pts = [];
+                     for (let k = 0; k < 6; k++) {
+                         pts.push({
+                             lat: 43.120 + idx * 0.01 + k * 0.002,
+                             lon: 5.780 + k * 0.002,
+                             ele: 100 + idx * 40 + k * 35,
+                             distanceFromStart: Number((k * 0.3).toFixed(2))
+                         });
+                     }
+                     return {
+                         id: 'sync_test_' + idx,
+                         name: 'Parcours ' + (idx + 1),
+                         totalDistance: 1.5,
+                         eleGain: 175,
+                         minEle: 100 + idx * 40,
+                         maxEle: 100 + idx * 40 + 175,
+                         color: { name: 'Emeraude', hex: '#10b981' },
+                         visible: true,
+                         points: pts
+                     };
+                 };
+
+                 const compacted = window.prepareTracksForMqtt([buildMockTrack(0), buildMockTrack(1), buildMockTrack(2)]);
+                 window.handleIncomingMessage({
+                     type: 'sync_tracks',
+                     senderId: 'other_hiker_sender',
+                     room: window.state.roomCode,
+                     forceSync: true,
+                     tracks: compacted
+                 });
+             """),
+             lambda: sim_driver.execute_script("""
+                 if (!window.state || !Array.isArray(window.state.tracks) || window.state.tracks.length !== 3) return false;
+                 if (window.state.tracks.some(t => t.id === 'legacy_flat_track')) return false;
+                 for (const t of window.state.tracks) {
+                     if (!(t.eleGain > 0) || !(t.maxEle > t.minEle)) return false;
+                     if (t.points.some(p => typeof p.distanceFromStart !== 'number' || isNaN(p.distanceFromStart))) return false;
+                     window.openElevationDrawer(t.id);
+                     if (!window.state.chartInstance) return false;
+                     const vals = window.state.chartInstance.data.datasets[0].data || [];
+                     if (!vals.some(v => v > 0)) return false;
+                 }
+                 return true;
+             """))
+
+    test_btn("Profil Altimétrique Anti-Saut : refreshElevationUserMarker met à jour sans recréer Chart.js",
+             lambda: sim_driver.execute_script("""
+                 const t0 = window.state.tracks[0];
+                 window.openElevationDrawer(t0.id);
+                 window._prevChartInst = window.state.chartInstance;
+                 window.state.myUser.lat = t0.points[2].lat;
+                 window.state.myUser.lon = t0.points[2].lon;
+                 window.state.myUser.ele = t0.points[2].ele;
+                 window.refreshElevationUserMarker();
+             """),
+             lambda: sim_driver.execute_script("""
+                 return Boolean(window.state.chartInstance) &&
+                        window.state.chartInstance === window._prevChartInst &&
+                        window.state.chartInstance.options.animation === false;
+             """))
+
+    sim_driver.execute_script("""
+        window.closeElevationDrawer();
+        [...(window.state.tracks || [])].forEach(t => window.removeTrack(t.id));
+        delete window._prevChartInst;
     """)
 
     # 11. Audit Logs DevTools

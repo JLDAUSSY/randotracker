@@ -1069,12 +1069,15 @@ main {
 #elevation-chart-wrapper {
   position: relative !important;
   width: 100% !important;
-  flex: 1 1 auto !important;
+  height: 185px !important;
+  flex: 0 0 auto !important;
   min-height: 150px !important;
 }
 
 #elevation-drawer.is-fullscreen #elevation-chart-wrapper,
 #elevation-drawer.is-expanded #elevation-chart-wrapper {
+  height: auto !important;
+  flex: 1 1 auto !important;
   min-height: 260px !important;
 }
 

@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.26 (65) • Cache v142`,
+        `Version : v1.4.26 (65) • Cache v143`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -619,6 +619,73 @@ function computeTrackProgress(user) {
 }
 
 // ============================================================================
+// NORMALISATION DES MÉTRIQUES DE TRACE (DISTANCE CUMULÉE, D+, MIN/MAX ALTI)
+// ============================================================================
+function normalizeTrackMetrics(track) {
+  if (!track || !Array.isArray(track.points) || track.points.length === 0) return track;
+
+  let totalDist = 0;
+  let computedEleGain = 0;
+  let minE = Infinity;
+  let maxE = -Infinity;
+  let hasNonZeroEle = false;
+  let prevLat = null;
+  let prevLon = null;
+  let prevEle = null;
+
+  for (let i = 0; i < track.points.length; i++) {
+    const pt = track.points[i];
+    if (!pt) continue;
+
+    const lat = Number(pt.lat);
+    const lon = Number(pt.lon);
+    const eleRaw = Number(pt.ele);
+    const ele = isNaN(eleRaw) ? 0 : Math.round(eleRaw);
+
+    if (!isNaN(lat) && !isNaN(lon)) {
+      pt.lat = lat;
+      pt.lon = lon;
+      if (prevLat !== null && prevLon !== null) {
+        totalDist += calculateDistance(prevLat, prevLon, lat, lon);
+      }
+      prevLat = lat;
+      prevLon = lon;
+    }
+
+    pt.ele = ele;
+    if (ele !== 0) hasNonZeroEle = true;
+    if (ele < minE) minE = ele;
+    if (ele > maxE) maxE = ele;
+
+    if (prevEle !== null) {
+      const dEle = ele - prevEle;
+      if (dEle > 0.5) computedEleGain += dEle;
+    }
+    prevEle = ele;
+
+    if (typeof pt.distanceFromStart !== 'number' || isNaN(pt.distanceFromStart)) {
+      pt.distanceFromStart = Number(totalDist.toFixed(2));
+    }
+  }
+
+  if (typeof track.totalDistance !== 'number' || isNaN(track.totalDistance) || (track.totalDistance <= 0 && totalDist > 0)) {
+    track.totalDistance = totalDist;
+  }
+  if (typeof track.eleGain !== 'number' || isNaN(track.eleGain) || (track.eleGain <= 0 && computedEleGain > 0)) {
+    track.eleGain = Math.round(computedEleGain);
+  }
+  if (typeof track.minEle !== 'number' || isNaN(track.minEle) || (track.minEle === 0 && hasNonZeroEle && minE !== Infinity && minE !== 0)) {
+    track.minEle = minE === Infinity ? 0 : Math.round(minE);
+  }
+  if (typeof track.maxEle !== 'number' || isNaN(track.maxEle) || (track.maxEle === 0 && hasNonZeroEle && maxE !== -Infinity && maxE !== 0)) {
+    track.maxEle = maxE === -Infinity ? 0 : Math.round(maxE);
+  }
+
+  return track;
+}
+window.normalizeTrackMetrics = normalizeTrackMetrics;
+
+// ============================================================================
 // PERSISTANCE DE LA RANDONNÉE (GPX GARDÉS EN MÉMOIRE JUSQU'À 8H / 24H)
 // ============================================================================
 function saveHikeSessionToStorage() {
@@ -675,6 +742,7 @@ function loadHikeSessionFromStorage() {
     state.trackLayers.clear();
 
     realTracks.forEach(track => {
+      normalizeTrackMetrics(track);
       state.tracks.push(track);
       renderTrackOnMap(track);
     });
@@ -3342,20 +3410,21 @@ function parseGpxContent(xmlText, fileName) {
     const pt = trkpts[i];
     const lat = parseFloat(pt.getAttribute('lat'));
     const lon = parseFloat(pt.getAttribute('lon'));
-    const eleNode = pt.querySelector('ele');
-    const ele = eleNode ? parseFloat(eleNode.textContent) : 0;
+    const eleText = getXmlTagText(pt, 'ele');
+    const hasEle = eleText !== '';
+    const ele = hasEle ? parseFloat(eleText) : 0;
 
     if (!isNaN(lat) && !isNaN(lon)) {
       if (prevLat !== null && prevLon !== null) {
         const dist = calculateDistance(prevLat, prevLon, lat, lon);
         totalDistance += dist;
-        if (eleNode && prevEle !== null) {
+        if (hasEle && !isNaN(ele) && prevEle !== null) {
           const diff = ele - prevEle;
           if (diff > 0.5) eleGain += diff;
         }
       }
 
-      if (eleNode && !isNaN(ele)) {
+      if (hasEle && !isNaN(ele)) {
         if (ele < minEle) minEle = ele;
         if (ele > maxEle) maxEle = ele;
       }
@@ -3643,24 +3712,28 @@ window.triggerGpxPicker = triggerGpxPicker;
 // ============================================================================
 function prepareTracksForMqtt(tracks) {
   if (!Array.isArray(tracks) || tracks.length === 0) return [];
+  const maxPtsPerTrack = Math.min(800, Math.max(250, Math.floor(900 / Math.max(1, tracks.length))));
   return tracks.map(t => {
-    let pts = t.points || [];
-    // Si la trace dépasse 800 points, sous-échantillonnage pour rester sous 30 Ko
-    if (pts.length > 800) {
-      const step = Math.ceil(pts.length / 800);
+    normalizeTrackMetrics(t);
+    let pts = Array.isArray(t.points) ? t.points : [];
+    // Sous-échantillonnage adaptatif selon le nombre de traces pour rester compact en MQTT
+    if (pts.length > maxPtsPerTrack) {
+      const step = Math.ceil(pts.length / maxPtsPerTrack);
       pts = pts.filter((_, idx) => idx % step === 0 || idx === pts.length - 1);
     }
     return {
       id: t.id,
       name: t.name,
       totalDistance: t.totalDistance,
-      totalEleGain: t.totalEleGain,
-      totalEleLoss: t.totalEleLoss,
+      eleGain: Math.round(t.eleGain || 0),
+      minEle: Math.round(t.minEle || 0),
+      maxEle: Math.round(t.maxEle || 0),
       color: t.color,
       points: pts.map(p => ({
-        lat: Number(p.lat.toFixed(5)),
-        lon: Number(p.lon.toFixed(5)),
-        ele: Math.round(p.ele || 0)
+        lat: Number(Number(p.lat).toFixed(5)),
+        lon: Number(Number(p.lon).toFixed(5)),
+        ele: Math.round(Number(p.ele) || 0),
+        distanceFromStart: Number((Number(p.distanceFromStart) || 0).toFixed(2))
       })),
       waypoints: Array.isArray(t.waypoints)
         ? t.waypoints.slice(0, 100).map(w => ({
@@ -3691,6 +3764,7 @@ function broadcastTracksToRoom() {
     publishMessage({
       type: "sync_tracks",
       from: state.myUser.id,
+      forceSync: true,
       tracks: compactTracks
     });
   }
@@ -4564,7 +4638,7 @@ function setTrackColor(trackId, colorHex) {
   publishMessage({
     type: 'sync_tracks',
     from: state.myUser.id,
-    tracks: state.tracks
+    tracks: prepareTracksForMqtt(state.tracks)
   });
 
   showToast(`Couleur changée : ${track.color.name} 🎨`, 'success');
@@ -4702,6 +4776,7 @@ const elevationProfileState = {
   windowEndPct: 100, // 0 à 100%
   activePoints: [],
   allPoints: [],
+  userProgress: null,
   isExpanded: false
 };
 
@@ -4778,7 +4853,12 @@ function openElevationDrawer(trackId) {
 
 function renderElevationChart() {
   const track = state.tracks.find(t => t.id === elevationProfileState.trackId);
-  if (!track || !elevationProfileState.allPoints || elevationProfileState.allPoints.length === 0) return;
+  if (!track) return;
+  normalizeTrackMetrics(track);
+  if (Array.isArray(track.points) && track.points.length > 0) {
+    elevationProfileState.allPoints = track.points;
+  }
+  if (!elevationProfileState.allPoints || elevationProfileState.allPoints.length === 0) return;
 
   const totalPts = elevationProfileState.allPoints.length;
   const startIdx = Math.max(0, Math.floor((elevationProfileState.windowStartPct / 100) * (totalPts - 1)));
@@ -4790,7 +4870,9 @@ function renderElevationChart() {
   // Calcul des métadonnées sur la portion active
   const firstPt = visiblePoints[0];
   const lastPt = visiblePoints[visiblePoints.length - 1];
-  const segDist = Math.max(0.05, (lastPt.distanceFromStart - firstPt.distanceFromStart));
+  const firstDist = Number(firstPt.distanceFromStart) || 0;
+  const lastDist = Number(lastPt.distanceFromStart) || 0;
+  const segDist = Math.max(0.05, (lastDist - firstDist));
   
   let segEleGain = 0;
   let segMinEle = Infinity;
@@ -4822,7 +4904,7 @@ function renderElevationChart() {
   if (gainEl) gainEl.textContent = `+${Math.round(segEleGain)} m`;
   if (minmaxEl) minmaxEl.textContent = `${Math.round(segMinEle)} / ${Math.round(segMaxEle)} m`;
   if (slopeEl) slopeEl.textContent = `${avgSlope.toFixed(1)} %`;
-  if (rangeTextEl) rangeTextEl.textContent = `${firstPt.distanceFromStart.toFixed(1)} km → ${lastPt.distanceFromStart.toFixed(1)} km (${segDist.toFixed(1)} km)`;
+  if (rangeTextEl) rangeTextEl.textContent = `${firstDist.toFixed(1)} km → ${lastDist.toFixed(1)} km (${segDist.toFixed(1)} km)`;
   
   if (zoomBadge) {
     if (elevationProfileState.zoomLevel === 1) {
@@ -4858,15 +4940,16 @@ function renderElevationChart() {
 
   for (let i = 0; i < visiblePoints.length; i += chartStep) {
     const pt = visiblePoints[i];
-    labels.push(pt.distanceFromStart.toFixed(1) + ' km');
+    labels.push((Number(pt.distanceFromStart) || 0).toFixed(1) + ' km');
     elevationData.push(pt.ele);
     sampledIndices.push(startIdx + i);
   }
 
   // Toujours inclure le dernier point
   const lastSampledPt = visiblePoints[visiblePoints.length - 1];
-  if (labels[labels.length - 1] !== (lastSampledPt.distanceFromStart.toFixed(1) + ' km')) {
-    labels.push(lastSampledPt.distanceFromStart.toFixed(1) + ' km');
+  const lastSampledLabel = (Number(lastSampledPt.distanceFromStart) || 0).toFixed(1) + ' km';
+  if (labels[labels.length - 1] !== lastSampledLabel) {
+    labels.push(lastSampledLabel);
     elevationData.push(lastSampledPt.ele);
     sampledIndices.push(endIdx);
   }
@@ -4876,15 +4959,15 @@ function renderElevationChart() {
   }
 
   const userProgress = getUserProgressOnTrack(track, state.myUser);
+  elevationProfileState.userProgress = userProgress;
 
   // Plugin de rendu de la position temps réel sur la courbe altimétrique (trait vertical + balise)
   const userElevationMarkerPlugin = {
     id: 'userElevationMarker',
     afterDraw: (chart) => {
-      if (!userProgress) return;
-      const userDistKm = userProgress.distFromStart;
-      const firstDist = firstPt.distanceFromStart;
-      const lastDist = lastPt.distanceFromStart;
+      const activeUserProgress = elevationProfileState.userProgress;
+      if (!activeUserProgress) return;
+      const userDistKm = activeUserProgress.distFromStart;
 
       // Si le marcheur est hors de la plage zoomée visible, ne rien tracer
       if (userDistKm < firstDist || userDistKm > lastDist) return;
@@ -4897,8 +4980,8 @@ function renderElevationChart() {
       let curveY = null;
 
       for (let i = 0; i < sampledIndices.length - 1; i++) {
-        const d0 = elevationProfileState.allPoints[sampledIndices[i]].distanceFromStart;
-        const d1 = elevationProfileState.allPoints[sampledIndices[i + 1]].distanceFromStart;
+        const d0 = Number(elevationProfileState.allPoints[sampledIndices[i]].distanceFromStart) || 0;
+        const d1 = Number(elevationProfileState.allPoints[sampledIndices[i + 1]].distanceFromStart) || 0;
         if (userDistKm >= d0 && userDistKm <= d1) {
           const t = (d1 > d0) ? (userDistKm - d0) / (d1 - d0) : 0;
           const x0 = xScale.getPixelForValue(i);
@@ -4944,7 +5027,7 @@ function renderElevationChart() {
       ctx.beginPath();
       ctx.setLineDash([5, 4]);
       ctx.lineWidth = 2.5;
-      ctx.strokeStyle = userProgress.isOffTrack ? '#ef4444' : '#f59e0b';
+      ctx.strokeStyle = activeUserProgress.isOffTrack ? '#ef4444' : '#f59e0b';
       ctx.moveTo(pixelX, topY + 22);
       ctx.lineTo(pixelX, bottomY);
       ctx.stroke();
@@ -4954,7 +5037,7 @@ function renderElevationChart() {
         ctx.beginPath();
         ctx.setLineDash([]);
         ctx.arc(pixelX, curveY, 6.5, 0, Math.PI * 2);
-        ctx.fillStyle = userProgress.isOffTrack ? '#ef4444' : '#f59e0b';
+        ctx.fillStyle = activeUserProgress.isOffTrack ? '#ef4444' : '#f59e0b';
         ctx.fill();
         ctx.lineWidth = 2.5;
         ctx.strokeStyle = '#ffffff';
@@ -4968,8 +5051,8 @@ function renderElevationChart() {
 
       // Badge Pilule au sommet : "📍 Vous (XXXm)"
       ctx.setLineDash([]);
-      const userEle = Math.round(userProgress.ele);
-      const badgeText = userProgress.isOffTrack ? `⚠️ Vous (${userEle}m)` : `📍 Vous (${userEle}m)`;
+      const userEle = Math.round(activeUserProgress.ele);
+      const badgeText = activeUserProgress.isOffTrack ? `⚠️ Vous (${userEle}m)` : `📍 Vous (${userEle}m)`;
       ctx.font = 'bold 11px system-ui, -apple-system, sans-serif';
       const textMetrics = ctx.measureText(badgeText);
       const textWidth = textMetrics.width;
@@ -4984,7 +5067,7 @@ function renderElevationChart() {
       ctx.shadowBlur = 6;
       ctx.shadowOffsetY = 2;
 
-      ctx.fillStyle = userProgress.isOffTrack ? '#ef4444' : '#f59e0b';
+      ctx.fillStyle = activeUserProgress.isOffTrack ? '#ef4444' : '#f59e0b';
       ctx.beginPath();
       if (ctx.roundRect) {
         ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 10);
@@ -5037,7 +5120,7 @@ function renderElevationChart() {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      animation: { duration: 250 },
+      animation: false,
       interaction: {
         intersect: false,
         mode: 'index'
@@ -5084,26 +5167,55 @@ function renderElevationChart() {
     }
   });
 
+  updateElevationUserPositionUI(userProgress);
+}
+
+function updateElevationUserPositionUI(userProgress) {
   const posInfoEl = document.getElementById('ele-drawer-user-pos-info');
-  if (posInfoEl) {
-    if (userProgress) {
-      const userEle = Math.round(userProgress.ele);
-      const distDone = userProgress.distFromStart.toFixed(1);
-      const distLeft = userProgress.remainingDist.toFixed(1);
-      const dPlusLeft = userProgress.remainingEleGain;
-      if (userProgress.isOffTrack) {
-        const distOff = Math.round(userProgress.minDistance * 1000);
-        posInfoEl.innerHTML = `<span class="text-amber-400 font-bold">⚠️ Écart tracé (${distOff}m)</span> • <span class="text-slate-200 font-mono font-bold">km ${distDone} (${userEle}m)</span> • Reste : ${distLeft}km (+${dPlusLeft}m)`;
-      } else {
-        posInfoEl.innerHTML = `<span class="text-emerald-400 font-bold">📍 Vous êtes au km ${distDone} (${userEle}m)</span> • Reste : <span class="text-slate-200 font-bold">${distLeft} km</span> (+${dPlusLeft}m D+)`;
-      }
+  if (!posInfoEl) return;
+
+  if (userProgress) {
+    const userEle = Math.round(userProgress.ele);
+    const distDone = userProgress.distFromStart.toFixed(1);
+    const distLeft = userProgress.remainingDist.toFixed(1);
+    const dPlusLeft = userProgress.remainingEleGain;
+    if (userProgress.isOffTrack) {
+      const distOff = Math.round(userProgress.minDistance * 1000);
+      posInfoEl.innerHTML = `<span class="text-amber-400 font-bold">⚠️ Écart tracé (${distOff}m)</span> • <span class="text-slate-200 font-mono font-bold">km ${distDone} (${userEle}m)</span> • Reste : ${distLeft}km (+${dPlusLeft}m)`;
     } else {
-      posInfoEl.innerHTML = `<i data-lucide="mouse-pointer" class="w-3 h-3 text-emerald-400 shrink-0"></i><span>Touchez ou survolez la courbe pour voir l'altitude et le point GPS sur la carte</span>`;
+      posInfoEl.innerHTML = `<span class="text-emerald-400 font-bold">📍 Vous êtes au km ${distDone} (${userEle}m)</span> • Reste : <span class="text-slate-200 font-bold">${distLeft} km</span> (+${dPlusLeft}m D+)`;
+    }
+    delete posInfoEl.dataset.showingHint;
+  } else if (posInfoEl.dataset.showingHint !== '1') {
+    posInfoEl.innerHTML = `<i data-lucide="mouse-pointer" class="w-3 h-3 text-emerald-400 shrink-0"></i><span>Touchez ou survolez la courbe pour voir l'altitude et le point GPS sur la carte</span>`;
+    posInfoEl.dataset.showingHint = '1';
+    if (window.lucide && typeof lucide.createIcons === 'function') {
+      lucide.createIcons();
     }
   }
-
-  lucide.createIcons();
 }
+
+function refreshElevationUserMarker() {
+  const eleDrawer = document.getElementById('elevation-drawer');
+  if (!eleDrawer || eleDrawer.classList.contains('hidden') || !elevationProfileState.trackId) return;
+  const track = state.tracks.find(t => t.id === elevationProfileState.trackId);
+  if (!track || !Array.isArray(track.points) || track.points.length === 0) return;
+
+  const userProgress = getUserProgressOnTrack(track, state.myUser);
+  elevationProfileState.userProgress = userProgress;
+  updateElevationUserPositionUI(userProgress);
+
+  if (state.chartInstance && typeof state.chartInstance.update === 'function') {
+    try {
+      state.chartInstance.update('none');
+    } catch (e) {
+      renderElevationChart();
+    }
+  } else {
+    renderElevationChart();
+  }
+}
+window.refreshElevationUserMarker = refreshElevationUserMarker;
 
 function zoomInElevation() {
   const steps = elevationProfileState.zoomSteps;
@@ -6546,7 +6658,7 @@ function startGpsWatch(useHighAccuracy = true) {
       const nowTs = Date.now();
       if (!state.lastElevationGpsRender || (nowTs - state.lastElevationGpsRender > 2500)) {
         state.lastElevationGpsRender = nowTs;
-        renderElevationChart();
+        refreshElevationUserMarker();
       }
     }
 
@@ -7677,7 +7789,7 @@ function initMqttSync() {
             publishMessage({
               type: 'sync_tracks',
               from: state.myUser.id,
-              tracks: state.tracks
+              tracks: prepareTracksForMqtt(state.tracks)
             });
           }
 
@@ -7844,7 +7956,7 @@ function handleIncomingMessage(data) {
         publishMessage({
           type: 'sync_tracks',
           from: state.myUser.id,
-          tracks: state.tracks
+          tracks: prepareTracksForMqtt(state.tracks)
         });
       }
     } else if (data.type === 'user_joined') {
@@ -7951,8 +8063,22 @@ function handleIncomingMessage(data) {
     } else if (data.type === 'sync_tracks') {
       // Réception des traces GPX de la rando envoyées par Jean-Luc ou un participant
       if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-        const isDifferent = state.tracks.length !== data.tracks.length ||
-          state.tracks.some((t, i) => !data.tracks[i] || t.id !== data.tracks[i].id);
+        const isDifferent = data.forceSync === true ||
+          state.tracks.length !== data.tracks.length ||
+          state.tracks.some((t, i) => {
+            const nt = data.tracks[i];
+            if (!nt || t.id !== nt.id) return true;
+            if ((t.name || '') !== (nt.name || '')) return true;
+            const tPts = Array.isArray(t.points) ? t.points.length : 0;
+            const ntPts = Array.isArray(nt.points) ? nt.points.length : 0;
+            if (tPts !== ntPts) return true;
+            if (Math.round(t.eleGain || 0) !== Math.round(nt.eleGain || 0)) return true;
+            if (Math.round(t.minEle || 0) !== Math.round(nt.minEle || 0)) return true;
+            if (Math.round(t.maxEle || 0) !== Math.round(nt.maxEle || 0)) return true;
+            if (((t.color && t.color.hex) || '') !== ((nt.color && nt.color.hex) || '')) return true;
+            if (tPts > 0 && (typeof t.points[0].distanceFromStart !== 'number' || isNaN(t.points[0].distanceFromStart))) return true;
+            return false;
+          });
 
         if (state.tracks.length === 0 || isDifferent) {
           // Nettoyer anciennes traces sur la carte
@@ -7965,8 +8091,11 @@ function handleIncomingMessage(data) {
 
           // Charger et afficher les traces reçues
           data.tracks.forEach((track, idx) => {
-            track.color = TRACK_COLORS[idx % TRACK_COLORS.length];
+            if (!track.color || !track.color.hex) {
+              track.color = TRACK_COLORS[idx % TRACK_COLORS.length];
+            }
             track.visible = true;
+            normalizeTrackMetrics(track);
             state.tracks.push(track);
             renderTrackOnMap(track);
           });
@@ -7982,6 +8111,22 @@ function handleIncomingMessage(data) {
           fitAllTracks();
           saveHikeSessionToStorage();
           updateProfileUI();
+
+          const tracksModal = document.getElementById('tracks-modal');
+          if (tracksModal && !tracksModal.classList.contains('hidden')) {
+            renderTracksModalContent();
+          }
+          const eleDrawer = document.getElementById('elevation-drawer');
+          if (eleDrawer && !eleDrawer.classList.contains('hidden') && elevationProfileState.trackId) {
+            const updatedTrack = state.tracks.find(t => t.id === elevationProfileState.trackId);
+            if (updatedTrack && Array.isArray(updatedTrack.points) && updatedTrack.points.length > 0) {
+              elevationProfileState.allPoints = updatedTrack.points;
+              renderElevationChart();
+            } else {
+              closeElevationDrawer();
+            }
+          }
+
           showToast(`🗺️ Randonnée synchronisée (${state.tracks.length} trace(s) reçue(s)) !`, 'success');
         }
       }
