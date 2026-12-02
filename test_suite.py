@@ -592,6 +592,7 @@ run_test("Grande Boussole Transparente : Overlay non bloquant (#large-compass-ov
 run_test("Grande Boussole Transparente : Bouton Fermer dédié (#close-large-compass-btn)", lambda: bool(soup.find(id='close-large-compass-btn')))
 run_test("Grande Boussole Transparente : Filtre de halo haute visibilité (#shadowHalo)", lambda: bool(soup.find(id='shadowHalo')))
 run_test("Grande Boussole Transparente : Interactions de drag & drop et zoom carte", lambda: 'initLargeCompassInteractions' in js_text and 'compassDragState' in js_text and 'state.map.zoomIn()' in js_text)
+run_test("Grande Boussole Transparente : Cartouche fond blanc translucide (#large-compass-info-box) pour les 2 lignes", lambda: bool(soup.find(id='large-compass-info-box')) and soup.find(id='large-compass-info-box').find(id='large-compass-cap-val') is not None and soup.find(id='large-compass-info-box').find(id='large-compass-sub-text') is not None and '#large-compass-info-box' in css_text and 'rgba(255, 255, 255, 0.82)' in css_text)
 
 # Tests Enregistreur de Trace GPS & Export GPX 1.1
 run_test("Enregistreur de Trace : Carte IHM dans #tracks-modal (#track-recorder-card)", lambda: bool(soup.find(id='track-recorder-card')))

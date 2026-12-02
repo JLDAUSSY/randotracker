@@ -58,7 +58,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1457919469523324" crossorigin="anonymous"></script>
 
   <!-- Custom Styles with Cache-Busting v120 -->
-  <link rel="stylesheet" href="styles.css?v=143" />
+  <link rel="stylesheet" href="styles.css?v=144" />
   <style>
     html, body {
       background-color: #020617 !important;
@@ -393,10 +393,12 @@
         </g>
       </svg>
 
-      <!-- Informations d'orientation & Cap sous la boussole (sans fond noir, lisibilité optimale) -->
-      <div class="mt-0.5 px-1 py-0.5 text-center select-none pointer-events-auto">
-        <div id="large-compass-cap-val" class="text-xs font-black text-emerald-400 font-mono tracking-wider drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">NORD CARTE • 0°</div>
-        <div id="large-compass-sub-text" class="text-[9px] font-bold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">Aiguille rouge = Nord ↑</div>
+      <!-- Informations d'orientation & Cap sous la boussole (fond blanc translucide haute lisibilité) -->
+      <div class="mt-1 flex flex-col items-center select-none pointer-events-auto">
+        <div id="large-compass-info-box" class="px-2.5 py-1 rounded-xl text-center">
+          <div id="large-compass-cap-val" class="text-xs font-black text-emerald-800 font-mono tracking-wider leading-tight">NORD CARTE • 0°</div>
+          <div id="large-compass-sub-text" class="text-[9.5px] font-extrabold text-slate-900 leading-tight mt-0.5">Aiguille rouge = Nord ↑</div>
+        </div>
         <button id="btn-reset-map-north" type="button" onclick="event.stopPropagation(); resetMapNorth();" class="hidden mt-1 px-2.5 py-0.5 rounded-full bg-slate-900/90 hover:bg-slate-800 text-amber-300 text-[10px] font-bold border border-amber-500/50 shadow">↺ Réaligner au Nord</button>
       </div>
     </div>
@@ -2388,6 +2390,6 @@
   </div>
 
   <!-- Main Application Script with Cache-Busting v130 -->
-  <script src="app.js?v=143"></script>
+  <script src="app.js?v=144"></script>
 </body>
 </html>
