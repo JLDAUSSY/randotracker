@@ -628,6 +628,9 @@ _prep_body = js_text[_prep_start:_prep_end] if (_prep_start != -1 and _prep_end 
 run_test("Partage MQTT Traces : prepareTracksForMqtt transmet eleGain, minEle, maxEle et distanceFromStart", lambda: bool(_prep_body) and 'eleGain' in _prep_body and 'minEle' in _prep_body and 'maxEle' in _prep_body and 'distanceFromStart' in _prep_body and 'totalEleGain' not in _prep_body)
 run_test("Partage MQTT Traces : Aucun envoi sync_tracks avec state.tracks brut (toujours prepareTracksForMqtt)", lambda: not bool(re.search(r'tracks:\s*state\.tracks(?!\.map)\b', js_text)))
 run_test("Profil Altimétrique Anti-Saut : normalizeTrackMetrics, refreshElevationUserMarker, animation false et update('none')", lambda: 'function normalizeTrackMetrics' in js_text and 'function refreshElevationUserMarker' in js_text and 'animation: false' in js_text and "state.chartInstance.update('none')" in js_text)
+run_test("Partage MQTT Salon : sanitizeRoomCode, publishSyncTracks et mqttConnectedRoom définis + #save-room-btn relié à joinRoomDirectly", lambda: 'function sanitizeRoomCode' in js_text and 'function publishSyncTracks' in js_text and 'let mqttConnectedRoom' in js_text and 'joinRoomDirectly(sanitized' in js_text)
+run_test("Partage MQTT Salon : Aucun doublon request_presence ni blocage sync_tracks sur même prénom dans user_joined", lambda: js_text.count("data.type === 'request_presence'") == 1 and 'function isSameNameCloneUser' in js_text)
+run_test("Cache Service Worker v145 cohérent (index.html, sw.js, app.js)", lambda: 'v=145' in html_text and 'rando-tracker-v145' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v145' in js_text)
 
 # ----------------------------------------------------------------------
 # 6. TESTS DE LIVRAISON SERVEUR HTTP (LOCAL) & STATIQUES
@@ -1260,6 +1263,171 @@ try:
         window.closeElevationDrawer();
         [...(window.state.tracks || [])].forEach(t => window.removeTrack(t.id));
         delete window._prevChartInst;
+    """)
+
+    # 10e. Validation Création Salon PC -> QR Code Téléphone -> Partage 3 Traces
+    sim_driver.execute_script("""
+        window._origMqttObj = window.mqtt;
+        window._savedRoomBeforeMqttTest = window.state.roomCode;
+        window._savedNameBeforeMqttTest = window.state.myUser.name;
+        window._mockMqttClients = [];
+        window._mockMqttPublished = [];
+        window.mqtt = {
+            connect: function(url, opts) {
+                const idx = window._mockMqttClients.length + 1;
+                const client = {
+                    _idx: idx,
+                    _handlers: {},
+                    connected: false,
+                    ended: false,
+                    subscribedTopics: [],
+                    on: function(evt, fn) {
+                        client._handlers[evt] = fn;
+                        if (evt === 'connect') {
+                            setTimeout(() => {
+                                if (!client.ended) {
+                                    client.connected = true;
+                                    fn();
+                                }
+                            }, 0);
+                        }
+                        return client;
+                    },
+                    subscribe: function(topics, subOpts, cb) {
+                        const arr = Array.isArray(topics) ? topics : [topics];
+                        client.subscribedTopics.push(...arr);
+                        if (cb) cb(null);
+                    },
+                    publish: function(topic, msgStr, pubOpts) {
+                        let parsed = null;
+                        try { parsed = msgStr ? JSON.parse(msgStr) : null; } catch (e) {}
+                        window._mockMqttPublished.push({ clientId: idx, topic, parsed, opts: pubOpts || {} });
+                    },
+                    end: function() {
+                        client.ended = true;
+                        client.connected = false;
+                    }
+                };
+                window._mockMqttClients.push(client);
+                return client;
+            }
+        };
+    """)
+
+    test_btn("Salon PC (#save-room-btn) : Reconnecte MQTT sur le nouveau salon et préserve 3 traces",
+             lambda: sim_driver.execute_script("""
+                 const mk = (idx) => ({
+                     id: 'room_sync_t_' + idx,
+                     name: 'Trace Salon ' + idx,
+                     totalDistance: 2.1,
+                     eleGain: 150,
+                     minEle: 100,
+                     maxEle: 250,
+                     visible: true,
+                     color: { name: 'Vert', hex: '#10b981' },
+                     points: [
+                         { lat: 43.12 + idx * 0.01, lon: 5.78, ele: 100, distanceFromStart: 0 },
+                         { lat: 43.13 + idx * 0.01, lon: 5.79, ele: 250, distanceFromStart: 2.1 }
+                     ]
+                 });
+                 window.state.tracks = [];
+                 window.addTrackToState(mk(1));
+                 window.addTrackToState(mk(2));
+                 window.addTrackToState(mk(3));
+                 window.joinRoomDirectly('OLD_ROOM', { preserveTracks: true, forceReconnect: true });
+             """),
+             lambda: sim_driver.execute_script("""
+                 return window._mockMqttClients.length === 1 &&
+                        window._mockMqttClients[0].subscribedTopics.includes('randotracker/v1/rooms/OLD_ROOM/events') &&
+                        window.state.tracks.length === 3;
+             """))
+
+    test_btn("Salon PC (#save-room-btn) : Saisie 'Rando Jeudi 04' ferme l'ancien client et diffuse les 3 traces",
+             lambda: sim_driver.execute_script("""
+                 window._mockMqttPublished = [];
+                 document.getElementById('open-room-btn').click();
+                 document.getElementById('input-room-code').value = 'Rando Jeudi 04';
+                 document.getElementById('save-room-btn').click();
+             """),
+             lambda: sim_driver.execute_script("""
+                 if (window.state.roomCode !== 'RANDO_JEUDI_04') return false;
+                 if (window.state.tracks.length !== 3) return false;
+                 if (window._mockMqttClients.length < 2) return false;
+                 if (!window._mockMqttClients[0].ended) return false;
+                 const c2 = window._mockMqttClients[window._mockMqttClients.length - 1];
+                 if (!c2.subscribedTopics.includes('randotracker/v1/rooms/RANDO_JEUDI_04/events')) return false;
+                 return window._mockMqttPublished.some(m =>
+                     m.clientId === c2._idx &&
+                     m.topic === 'randotracker/v1/rooms/RANDO_JEUDI_04/events' &&
+                     m.parsed && m.parsed.type === 'sync_tracks' &&
+                     Array.isArray(m.parsed.tracks) && m.parsed.tracks.length === 3
+                 );
+             """))
+
+    test_btn("Partage même prénom (PC & Tél) : user_joined et request_tracks envoient bien les 3 traces",
+             lambda: sim_driver.execute_script("""
+                 window.state.myUser.name = 'Jean-Luc';
+                 window._mockMqttPublished = [];
+                 window.handleIncomingMessage({
+                     type: 'user_joined',
+                     senderId: 'u_phone_same_name',
+                     room: 'Rando Jeudi 04',
+                     user: { id: 'u_phone_same_name', name: 'Jean-Luc', lat: 43.12, lon: 5.78 }
+                 });
+                 window._sawSyncOnSameNameJoin = window._mockMqttPublished.some(m =>
+                     m.parsed && m.parsed.type === 'sync_tracks' && m.parsed.tracks.length === 3
+                 );
+                 window._cloneSkipped = !window.state.otherUsers.has('u_phone_same_name');
+                 window._mockMqttPublished = [];
+                 window.handleIncomingMessage({
+                     type: 'request_tracks',
+                     senderId: 'u_phone_guest',
+                     from: 'u_phone_guest',
+                     room: 'RANDO_JEUDI_04'
+                 });
+             """),
+             lambda: sim_driver.execute_script("""
+                 const sawOnRequest = window._mockMqttPublished.some(m =>
+                     m.parsed && m.parsed.type === 'sync_tracks' && m.parsed.tracks.length === 3
+                 );
+                 return window._sawSyncOnSameNameJoin === true && window._cloneSkipped === true && sawOnRequest === true;
+             """))
+
+    test_btn("Invité QR Code : Efface d'éventuelles anciennes traces et envoie request_tracks en QoS 1",
+             lambda: sim_driver.execute_script("""
+                 window._mockMqttPublished = [];
+                 window.joinRoomDirectly('SALON_HOST', { fromInvite: true });
+             """),
+             lambda: sim_driver.execute_script("""
+                 if (window.state.roomCode !== 'SALON_HOST') return false;
+                 if (window.state.tracks.length !== 0) return false;
+                 const c3 = window._mockMqttClients[window._mockMqttClients.length - 1];
+                 const sentSync = window._mockMqttPublished.some(m => m.clientId === c3._idx && m.parsed && m.parsed.type === 'sync_tracks');
+                 const sentReq = window._mockMqttPublished.some(m =>
+                     m.clientId === c3._idx &&
+                     m.topic === 'randotracker/v1/rooms/SALON_HOST/events' &&
+                     m.parsed && m.parsed.type === 'request_tracks' &&
+                     m.opts && m.opts.qos === 1
+                 );
+                 return !sentSync && sentReq;
+             """))
+
+    sim_driver.execute_script("""
+        if (typeof mqttClient !== 'undefined' && mqttClient) {
+            try { mqttClient.end(true); } catch (e) {}
+            mqttClient = null;
+        }
+        window.state.roomCode = window._savedRoomBeforeMqttTest || 'RANDO-2026';
+        window.state.myUser.name = window._savedNameBeforeMqttTest || 'Jean-Luc';
+        window.updateRoomDisplay();
+        window.mqtt = window._origMqttObj;
+        delete window._origMqttObj;
+        delete window._savedRoomBeforeMqttTest;
+        delete window._savedNameBeforeMqttTest;
+        delete window._mockMqttClients;
+        delete window._mockMqttPublished;
+        delete window._sawSyncOnSameNameJoin;
+        delete window._cloneSkipped;
     """)
 
     # 11. Audit Logs DevTools

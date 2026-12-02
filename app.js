@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.26 (65) • Cache v144`,
+        `Version : v1.4.26 (65) • Cache v145`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -721,6 +721,16 @@ function loadHikeSessionFromStorage() {
     const sessionData = JSON.parse(savedStr);
     if (!sessionData || !Array.isArray(sessionData.tracks) || sessionData.tracks.length === 0) return false;
 
+    // Ne pas restaurer les traces d'un ancien salon si l'utilisateur ouvre un lien d'invitation (?room=NOUVEAU)
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const hasInviteRoomParam = Boolean(urlParams.get('room') || (window.location.hash && window.location.hash.includes('room=')));
+      if (hasInviteRoomParam && sessionData.roomCode && sanitizeRoomCode(sessionData.roomCode) !== sanitizeRoomCode(state.roomCode)) {
+        console.log('[Storage] Ancienne session ignorée lors de l\'ouverture sur le salon invité:', sessionData.roomCode, '->', state.roomCode);
+        return false;
+      }
+    } catch (e) {}
+
     // Filtrer et supprimer toute ancienne trace exemple
     const realTracks = sessionData.tracks.filter(t => t.id && !t.id.startsWith('track_sample_') && !t.name.includes('Exemple') && !t.name.includes('Boucle Découverte'));
     if (realTracks.length === 0) {
@@ -786,7 +796,7 @@ function loadSavedOtherUsersFromStorage() {
     const str = localStorage.getItem('rando_saved_other_users');
     if (!str) return false;
     const data = JSON.parse(str);
-    if (!data || data.roomCode !== state.roomCode || !Array.isArray(data.users)) return false;
+    if (!data || sanitizeRoomCode(data.roomCode) !== sanitizeRoomCode(state.roomCode) || !Array.isArray(data.users)) return false;
 
     // Restaurer les participants de la session de moins de 5 heures
     const now = Date.now();
@@ -3496,11 +3506,9 @@ function addTrackToState(track) {
   showToast(`Trace ajoutée : ${track.name} (${track.totalDistance.toFixed(1)} km${wpSuffix})`, 'success');
 
   // Synchroniser immédiatement la trace avec tous les invités du salon
-  publishMessage({
-    type: 'sync_tracks',
-    from: state.myUser.id,
-    tracks: prepareTracksForMqtt(state.tracks)
-  });
+  clearTrackSyncRetries();
+  pendingTrackRequestFromInvite = null;
+  publishSyncTracks();
 
   return true;
 }
@@ -3712,7 +3720,7 @@ window.triggerGpxPicker = triggerGpxPicker;
 // ============================================================================
 function prepareTracksForMqtt(tracks) {
   if (!Array.isArray(tracks) || tracks.length === 0) return [];
-  const maxPtsPerTrack = Math.min(800, Math.max(250, Math.floor(900 / Math.max(1, tracks.length))));
+  const maxPtsPerTrack = Math.min(750, Math.max(200, Math.floor(750 / Math.max(1, tracks.length))));
   return tracks.map(t => {
     normalizeTrackMetrics(t);
     let pts = Array.isArray(t.points) ? t.points : [];
@@ -3754,19 +3762,50 @@ function prepareTracksForMqtt(tracks) {
 }
 window.prepareTracksForMqtt = prepareTracksForMqtt;
 
+let lastSyncTracksMeta = { room: '', idsKey: '', peerId: '', sentAt: 0 };
+
+function publishSyncTracks(options = {}) {
+  if (!state.tracks || state.tracks.length === 0) return false;
+  const roomNorm = sanitizeRoomCode(state.roomCode) || 'RANDO-2026';
+  const peerId = (options && options.peerId) ? String(options.peerId) : '';
+  const idsKey = state.tracks
+    .map(t => `${t.id}:${(t.color && t.color.hex) || ''}:${Math.round(t.eleGain || 0)}`)
+    .join('|');
+  const now = Date.now();
+  const coalesceMs = Number(options && options.coalesceMs) || 0;
+
+  if (!(options && options.forceSync) && coalesceMs > 0 && peerId &&
+      lastSyncTracksMeta.room === roomNorm &&
+      lastSyncTracksMeta.idsKey === idsKey &&
+      lastSyncTracksMeta.peerId === peerId &&
+      (now - lastSyncTracksMeta.sentAt) < coalesceMs) {
+    return false;
+  }
+
+  const compactTracks = prepareTracksForMqtt(state.tracks);
+  const payload = {
+    type: 'sync_tracks',
+    from: state.myUser.id,
+    tracks: compactTracks
+  };
+  if (options && options.forceSync) {
+    payload.forceSync = true;
+  }
+  publishMessage(payload);
+  if (peerId) {
+    lastSyncTracksMeta = { room: roomNorm, idsKey, peerId, sentAt: now };
+  }
+  return true;
+}
+window.publishSyncTracks = publishSyncTracks;
+
 function broadcastTracksToRoom() {
   if ((!state.tracks || state.tracks.length === 0) && (!state.waypoints || state.waypoints.length === 0)) {
     showToast("⚠️ Aucun parcours GPX ni repère à diffuser.", "warn");
     return;
   }
   if (state.tracks && state.tracks.length > 0) {
-    const compactTracks = prepareTracksForMqtt(state.tracks);
-    publishMessage({
-      type: "sync_tracks",
-      from: state.myUser.id,
-      forceSync: true,
-      tracks: compactTracks
-    });
+    publishSyncTracks({ forceSync: true });
   }
   if (state.waypoints && state.waypoints.length > 0) {
     state.waypoints.forEach(wpt => {
@@ -3780,13 +3819,16 @@ function broadcastTracksToRoom() {
 }
 window.broadcastTracksToRoom = broadcastTracksToRoom;
 
-function requestTracksFromRoom() {
+function requestTracksFromRoom(options = {}) {
+  const silent = !!(options && options.silent);
   publishMessage({
     type: 'request_tracks',
     from: state.myUser.id,
     requesterName: state.myUser.name
   });
-  showToast('📥 Demande de parcours envoyée au groupe...', 'info');
+  if (!silent) {
+    showToast('📥 Demande de parcours envoyée au groupe...', 'info');
+  }
 }
 window.requestTracksFromRoom = requestTracksFromRoom;
 
@@ -4635,11 +4677,7 @@ function setTrackColor(trackId, colorHex) {
   updateProfileUI();
 
   // 5. Synchroniser immédiatement avec le groupe MQTT
-  publishMessage({
-    type: 'sync_tracks',
-    from: state.myUser.id,
-    tracks: prepareTracksForMqtt(state.tracks)
-  });
+  publishSyncTracks();
 
   showToast(`Couleur changée : ${track.color.name} 🎨`, 'success');
 }
@@ -7361,7 +7399,8 @@ function updatePocketModeButtonVisibility() {
 function getInviteUrl() {
   const origin = window.location.origin;
   const pathname = window.location.pathname;
-  return `${origin}${pathname}?room=${encodeURIComponent(state.roomCode)}`;
+  const room = sanitizeRoomCode(state.roomCode) || 'RANDO-2026';
+  return `${origin}${pathname}?room=${encodeURIComponent(room)}`;
 }
 
 function openInviteModal() {
@@ -7559,29 +7598,115 @@ function onQrCodeScanned(decodedText) {
   }
 
   if (roomCode) {
-    showToast(`📸 QR Code lu : Salon ${roomCode}`, 'success');
-    joinRoomDirectly(roomCode);
+    showToast(`📸 QR Code lu : Salon ${sanitizeRoomCode(roomCode) || roomCode}`, 'success');
+    joinRoomDirectly(roomCode, { fromInvite: true });
   } else {
     showToast(`QR Code détecté : ${decodedText.substring(0, 30)}...`, 'info');
   }
 }
 
-function joinRoomDirectly(newRoomCode) {
+function sanitizeRoomCode(rawCode) {
+  if (!rawCode) return '';
+  let s = String(rawCode).trim().toUpperCase();
+  try {
+    s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  } catch (e) {}
+  return s.replace(/[^A-Z0-9_-]/g, '_');
+}
+window.sanitizeRoomCode = sanitizeRoomCode;
+
+let trackSyncRetryTimers = [];
+let pendingTrackRequestFromInvite = null;
+
+function clearTrackSyncRetries() {
+  trackSyncRetryTimers.forEach(t => clearTimeout(t));
+  trackSyncRetryTimers = [];
+}
+
+function scheduleTrackSyncRetries(forceInviteRequest = false) {
+  clearTrackSyncRetries();
+  const targetRoom = sanitizeRoomCode(state.roomCode);
+  if (!targetRoom) return;
+
+  [2500, 6500].forEach(delayMs => {
+    const timer = setTimeout(() => {
+      if (sanitizeRoomCode(state.roomCode) !== targetRoom) return;
+      if (!mqttClient || !mqttClient.connected) return;
+      if (state.tracks.length === 0 || (forceInviteRequest && pendingTrackRequestFromInvite === targetRoom)) {
+        console.log(`[MQTT] Relance automatique demande de traces (${delayMs}ms) pour ${targetRoom}...`);
+        requestTracksFromRoom({ silent: true });
+      }
+      if (delayMs >= 6500 && pendingTrackRequestFromInvite === targetRoom) {
+        pendingTrackRequestFromInvite = null;
+      }
+    }, delayMs);
+    trackSyncRetryTimers.push(timer);
+  });
+}
+
+function joinRoomDirectly(newRoomCode, options = {}) {
   if (!newRoomCode) return;
-  const sanitized = newRoomCode.toUpperCase().trim().replace(/[^A-Z0-9_-]/g, '_');
+  const sanitized = sanitizeRoomCode(newRoomCode);
   if (!sanitized) return;
 
-  console.log('[Room] Rejoint le salon:', sanitized);
+  const previousRoom = sanitizeRoomCode(state.roomCode);
+  const isRoomChanged = sanitized !== previousRoom;
+  const preserveTracks = !!(options && options.preserveTracks);
+  const fromInvite = (options && options.fromInvite !== undefined) ? Boolean(options.fromInvite) : !preserveTracks;
+  const forceReconnect = !!(options && options.forceReconnect);
 
-  // Nettoyer les anciens participants de l'ancien salon
-  state.otherUsers.forEach((u, id) => removeUserMarker(id));
-  state.otherUsers.clear();
-  localStorage.removeItem(`rando_users_${state.roomCode}`);
+  console.log('[Room] Rejoint le salon:', sanitized, isRoomChanged ? `(ancien: ${previousRoom})` : '(salon identique)');
 
-  state.roomCode = sanitized;
-  updateRoomDisplay();
-  loadSavedOtherUsersFromStorage();
-  loadWaypointsFromStorage();
+  clearTrackSyncRetries();
+  if (fromInvite) {
+    pendingTrackRequestFromInvite = sanitized;
+  } else {
+    pendingTrackRequestFromInvite = null;
+  }
+
+  if (isRoomChanged) {
+    // Nettoyer la file d'attente MQTT de l'ancien salon
+    pendingMqttQueue = [];
+
+    // Nettoyer les anciens participants de l'ancien salon
+    state.otherUsers.forEach((u, id) => removeUserMarker(id));
+    state.otherUsers.clear();
+    localStorage.removeItem(`rando_users_${state.roomCode}`);
+    localStorage.removeItem(`rando_users_${previousRoom}`);
+
+    // Si on rejoint un autre salon via invitation/QR code, ne pas garder les traces d'un ancien salon
+    if (fromInvite && state.tracks.length > 0) {
+      state.tracks.forEach(t => {
+        const l = state.trackLayers.get(t.id);
+        if (l && state.map) state.map.removeLayer(l);
+      });
+      state.tracks = [];
+      state.trackLayers.clear();
+      if (state.myUser) state.myUser.assignedTrackId = 'auto';
+      if (typeof renderAllWaypoints === 'function') {
+        try { renderAllWaypoints(); } catch (e) {}
+      }
+      renderQuickTracksBar();
+      updateProfileUI();
+    }
+
+    state.roomCode = sanitized;
+    updateRoomDisplay();
+    loadSavedOtherUsersFromStorage();
+    loadWaypointsFromStorage();
+
+    // Réinitialiser le BroadcastChannel local sur le nouveau salon
+    if (state.broadcastChannel) {
+      try { state.broadcastChannel.close(); } catch (e) {}
+    }
+    try {
+      state.broadcastChannel = new BroadcastChannel(`rando_${state.roomCode}`);
+      state.broadcastChannel.onmessage = (event) => handleIncomingMessage(event.data);
+    } catch (e) {}
+
+    syncNativeAndroidSession();
+    saveHikeSessionToStorage();
+  }
 
   // Fermer les modales ouvertes
   const modalsToClose = ['room-modal', 'invite-modal', 'qr-scan-modal'];
@@ -7590,23 +7715,20 @@ function joinRoomDirectly(newRoomCode) {
     if (el) el.classList.add('hidden');
   });
 
-  // Réinitialiser le BroadcastChannel local
-  if (state.broadcastChannel) {
-    try { state.broadcastChannel.close(); } catch (e) {}
+  // Relancer la synchronisation MQTT uniquement si le salon a changé, si reconnect forcé, ou si client absent/déconnecté
+  if (isRoomChanged || forceReconnect || !mqttClient || mqttConnectedRoom !== sanitized) {
+    if (mqttClient) {
+      try { mqttClient.end(true); } catch (e) {}
+      mqttClient = null;
+    }
+    mqttConnectedRoom = null;
+    initMqttSync();
+  } else if (mqttClient.connected) {
+    if (state.tracks.length === 0 || fromInvite) {
+      requestTracksFromRoom({ silent: true });
+      scheduleTrackSyncRetries(fromInvite);
+    }
   }
-  try {
-    state.broadcastChannel = new BroadcastChannel(`rando_${state.roomCode}`);
-    state.broadcastChannel.onmessage = (event) => handleIncomingMessage(event.data);
-  } catch (e) {}
-
-  // Relancer la synchronisation MQTT
-  if (mqttClient) {
-    try { mqttClient.end(true); } catch(e) {}
-    mqttClient = null;
-  }
-  initMqttSync();
-  syncNativeAndroidSession();
-  saveHikeSessionToStorage();
 
   // Vérifier et demander le prénom si générique
   checkAndPromptUserName();
@@ -7677,6 +7799,7 @@ function savePromptUserName() {
 // SYNCHRONISATION EN TEMPS RÉEL (MQTT 4G/5G/Wi-Fi & BroadcastChannel)
 // ============================================================================
 let mqttClient = null;
+let mqttConnectedRoom = null;
 const MQTT_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt'
@@ -7688,11 +7811,15 @@ function initRealtimeSync() {
   const urlParams = new URLSearchParams(window.location.search);
   const roomParam = urlParams.get('room') || (window.location.hash ? window.location.hash.replace(/^#room=/, '').replace(/^#/, '') : null);
   if (roomParam) {
-    state.roomCode = decodeURIComponent(roomParam).toUpperCase().trim();
-    localStorage.setItem('rando_room_code', state.roomCode);
+    const cleanParamRoom = sanitizeRoomCode(decodeURIComponent(roomParam));
+    if (cleanParamRoom) {
+      state.roomCode = cleanParamRoom;
+      localStorage.setItem('rando_room_code', state.roomCode);
+    }
   } else {
     const savedRoom = localStorage.getItem('rando_room_code');
-    if (savedRoom) state.roomCode = savedRoom;
+    const cleanSavedRoom = sanitizeRoomCode(savedRoom);
+    if (cleanSavedRoom) state.roomCode = cleanSavedRoom;
   }
   updateRoomDisplay();
   loadSavedOtherUsersFromStorage();
@@ -7734,7 +7861,9 @@ function initMqttSync() {
     return;
   }
 
-  if (mqttClient && mqttClient.connected) {
+  const sanitizedRoom = sanitizeRoomCode(state.roomCode) || 'RANDO-2026';
+
+  if (mqttClient && mqttClient.connected && mqttConnectedRoom === sanitizedRoom) {
     return;
   }
 
@@ -7742,8 +7871,8 @@ function initMqttSync() {
     try { mqttClient.end(true); } catch (e) {}
     mqttClient = null;
   }
+  mqttConnectedRoom = null;
 
-  const sanitizedRoom = state.roomCode.replace(/[^a-zA-Z0-9_-]/g, '_');
   const topic = `randotracker/v1/rooms/${sanitizedRoom}/events`;
   const clientId = `rando_${state.myUser.id}_${Math.random().toString(36).substr(2, 6)}`;
 
@@ -7751,25 +7880,28 @@ function initMqttSync() {
   console.log(`[MQTT] Connexion au broker (${brokerUrl}) [Salon: ${state.roomCode}]...`);
 
   try {
-    mqttClient = mqtt.connect(brokerUrl, {
+    const client = mqtt.connect(brokerUrl, {
       clientId: clientId,
       clean: true,
       connectTimeout: 8000,
       reconnectPeriod: 2000,
       keepalive: 15
     });
+    mqttClient = client;
+    mqttConnectedRoom = sanitizedRoom;
 
-    mqttClient.on('connect', () => {
+    client.on('connect', () => {
+      if (client !== mqttClient) return;
       console.log('[MQTT] Connecté avec succès au salon:', state.roomCode, 'sur', brokerUrl);
       mqttErrorCount = 0;
       updateConnectionStatus(true);
-      mqttClient.subscribe([topic], { qos: 1 }, (err) => {
-        if (!err) {
+      client.subscribe([topic], { qos: 1 }, (err) => {
+        if (!err && client === mqttClient) {
           console.log(`[MQTT] Abonné au topic : ${topic}`);
 
           // Nettoyer tout ancien message retained résiduel
           const announceTopic = `randotracker/v1/rooms/${sanitizedRoom}/announcement`;
-          try { mqttClient.publish(announceTopic, '', { retain: true, qos: 0 }); } catch (e) {}
+          try { client.publish(announceTopic, '', { retain: true, qos: 0 }); } catch (e) {}
           
           // 1. Annoncer notre arrivée dans le salon
           publishMessage({
@@ -7784,13 +7916,15 @@ function initMqttSync() {
             from: state.myUser.id
           });
 
-          // 3. Si nous avons déjà des traces chargées, les envoyer immédiatement
-          if (state.tracks.length > 0) {
-            publishMessage({
-              type: 'sync_tracks',
-              from: state.myUser.id,
-              tracks: prepareTracksForMqtt(state.tracks)
-            });
+          // 3. Si nous avons déjà des traces chargées (hors arrivée sur invitation QR), les envoyer immédiatement ;
+          // sinon (ou si arrivée par QR code), demander automatiquement les traces au groupe avec relance
+          const wantsInviteSync = (pendingTrackRequestFromInvite === sanitizedRoom);
+          if (state.tracks.length > 0 && !wantsInviteSync) {
+            publishSyncTracks();
+          }
+          if (state.tracks.length === 0 || wantsInviteSync) {
+            requestTracksFromRoom({ silent: true });
+            scheduleTrackSyncRetries(wantsInviteSync);
           }
 
           // 4. Vider et expédier les messages prioritaires en attente (annonces, SOS)
@@ -7799,7 +7933,8 @@ function initMqttSync() {
       });
     });
 
-    mqttClient.on('message', (t, message) => {
+    client.on('message', (t, message) => {
+      if (client !== mqttClient) return;
       try {
         const data = JSON.parse(message.toString());
         handleIncomingMessage(data);
@@ -7808,7 +7943,8 @@ function initMqttSync() {
       }
     });
 
-    mqttClient.on('error', (err) => {
+    client.on('error', (err) => {
+      if (client !== mqttClient) return;
       console.warn('[MQTT] Erreur:', brokerUrl, err);
       mqttErrorCount++;
       if (mqttErrorCount >= 2) {
@@ -7820,12 +7956,14 @@ function initMqttSync() {
       updateConnectionStatus(false);
     });
 
-    mqttClient.on('offline', () => {
+    client.on('offline', () => {
+      if (client !== mqttClient) return;
       console.log('[MQTT] Hors-ligne');
       updateConnectionStatus(false);
     });
 
-    mqttClient.on('reconnect', () => {
+    client.on('reconnect', () => {
+      if (client !== mqttClient) return;
       console.log('[MQTT] Reconnexion...');
     });
   } catch (e) {
@@ -7854,14 +7992,20 @@ function flushPendingMqttMessages() {
 
 function publishMessage(payload) {
   try {
+    const sanitizedRoom = sanitizeRoomCode(state.roomCode) || 'RANDO-2026';
     payload.senderId = state.myUser.id;
-    payload.room = state.roomCode;
+    payload.room = sanitizedRoom;
     payload.timestamp = payload.timestamp || Date.now();
 
     const msgStr = JSON.stringify(payload);
-    const sanitizedRoom = (state.roomCode || 'RANDO-2026').replace(/[^a-zA-Z0-9_-]/g, '_');
     const topic = `randotracker/v1/rooms/${sanitizedRoom}/events`;
-    const isPriority = (payload.type === 'broadcast_announcement' || payload.type === 'group_sos_alert' || payload.type === 'sync_tracks' || payload.type === 'user_left');
+    const isPriority = (
+      payload.type === 'broadcast_announcement' ||
+      payload.type === 'group_sos_alert' ||
+      payload.type === 'sync_tracks' ||
+      payload.type === 'request_tracks' ||
+      payload.type === 'user_left'
+    );
     const qos = isPriority ? 1 : 0;
 
     if (mqttClient && mqttClient.connected) {
@@ -7939,11 +8083,19 @@ function broadcastMyPosition(forceNow = false) {
   }
 }
 
+function isSameNameCloneUser(user) {
+  if (!user || !user.name) return false;
+  const myNorm = normalizeHikerName(state.myUser ? state.myUser.name : '');
+  const uNorm = normalizeHikerName(user.name);
+  const genericNormalized = new Set(['randonneur', 'marcheur', 'participant', 'guide', 'guidedetete', 'animateur', '']);
+  return Boolean(myNorm && uNorm && myNorm === uNorm && !genericNormalized.has(uNorm));
+}
+
 function handleIncomingMessage(data) {
   try {
     if (!data || !data.type) return;
     if (data.senderId === state.myUser.id) return; // Ignore nos propres messages
-    if (data.room && data.room !== state.roomCode) return;
+    if (data.room && sanitizeRoomCode(data.room) !== sanitizeRoomCode(state.roomCode)) return;
 
     if (data.type === 'request_presence') {
       // Un participant demande la liste des présents : répondre immédiatement
@@ -7951,57 +8103,43 @@ function handleIncomingMessage(data) {
         type: 'respond_presence',
         user: state.myUser
       });
-      // Si nous avons des traces, les transmettre
+      // Si nous avons des traces, les transmettre (avec anti-rafale 1s par pair)
       if (state.tracks.length > 0) {
-        publishMessage({
-          type: 'sync_tracks',
-          from: state.myUser.id,
-          tracks: prepareTracksForMqtt(state.tracks)
-        });
+        publishSyncTracks({ coalesceMs: 1000, peerId: data.senderId || data.from || '' });
       }
     } else if (data.type === 'user_joined') {
       const user = data.user;
       if (user && user.id !== state.myUser.id) {
         if (typeof dismissedUserIds !== 'undefined' && dismissedUserIds.has(user.id)) return;
-        const myNorm = normalizeHikerName(state.myUser ? state.myUser.name : '');
-        const uNorm = normalizeHikerName(user.name);
-        const genericNormalized = new Set(['randonneur', 'marcheur', 'participant', 'guide', 'guidedetete', 'animateur', '']);
-        if (myNorm && uNorm && myNorm === uNorm && !genericNormalized.has(uNorm)) {
-          return; // Ignore les messages d'un clone de soi-même
-        }
-        if (!user.lastSeen) user.lastSeen = Date.now();
-        state.otherUsers.set(user.id, user);
-        deduplicateUsersByName();
-        createOrUpdateUserMarker(user);
-        saveOtherUsersToStorage();
-        renderUsersList();
-        refreshActiveUserPopups();
-        showToast(`👋 ${user.name || 'Un marcheur'} a rejoint la rando !`, 'info');
+        const isClone = isSameNameCloneUser(user);
+        if (!isClone) {
+          if (!user.lastSeen) user.lastSeen = Date.now();
+          state.otherUsers.set(user.id, user);
+          deduplicateUsersByName();
+          createOrUpdateUserMarker(user);
+          saveOtherUsersToStorage();
+          renderUsersList();
+          refreshActiveUserPopups();
+          showToast(`👋 ${user.name || 'Un marcheur'} a rejoint la rando !`, 'info');
 
-        // Répondre IMMÉDIATEMENT au nouvel arrivant avec notre présence
-        publishMessage({
-          type: 'respond_presence',
-          user: state.myUser
-        });
-
-        // Si nous avons des traces GPX chargées, nous les envoyons au nouvel arrivant (optimisées <30Ko)
-        if (state.tracks.length > 0) {
+          // Répondre IMMÉDIATEMENT au nouvel arrivant avec notre présence
           publishMessage({
-            type: 'sync_tracks',
-            from: state.myUser.id,
-            tracks: prepareTracksForMqtt(state.tracks)
+            type: 'respond_presence',
+            user: state.myUser
           });
+        }
+
+        // Toujours transmettre les traces GPX chargées au nouvel appareil (y compris un 2e appareil avec le même prénom)
+        if (state.tracks.length > 0) {
+          publishSyncTracks({ coalesceMs: 1000, peerId: data.senderId || user.id || '' });
         }
       }
     } else if (data.type === 'respond_presence' || data.type === 'update_position' || data.type === 'user_updated') {
       const user = data.user;
       if (user && user.id !== state.myUser.id) {
         if (typeof dismissedUserIds !== 'undefined' && dismissedUserIds.has(user.id)) return;
-        const myNorm = normalizeHikerName(state.myUser ? state.myUser.name : '');
-        const uNorm = normalizeHikerName(user.name);
-        const genericNormalized = new Set(['randonneur', 'marcheur', 'participant', 'guide', 'guidedetete', 'animateur', '']);
-        if (myNorm && uNorm && myNorm === uNorm && !genericNormalized.has(uNorm)) {
-          return; // Ignore les messages d'un clone de soi-même
+        if (isSameNameCloneUser(user)) {
+          return; // Ignore les marqueurs d'un clone de soi-même
         }
         if (state.otherUsers.size < (MAX_USERS - 1) || state.otherUsers.has(user.id)) {
           if (!user.lastSeen) user.lastSeen = Date.now();
@@ -8016,25 +8154,14 @@ function handleIncomingMessage(data) {
     } else if (data.type === 'request_tracks') {
       if (state.tracks && state.tracks.length > 0) {
         console.log('[MQTT] Demande de parcours reçue de', data.from);
-        publishMessage({
-          type: 'sync_tracks',
-          from: state.myUser.id,
-          tracks: prepareTracksForMqtt(state.tracks)
-        });
+        publishSyncTracks();
       }
-        if (state.waypoints && state.waypoints.length > 0) {
-          state.waypoints.forEach(wpt => {
-            publishMessage({
-              type: "share_waypoint",
-              waypoint: wpt
-            });
+      if (state.waypoints && state.waypoints.length > 0) {
+        state.waypoints.forEach(wpt => {
+          publishMessage({
+            type: "share_waypoint",
+            waypoint: wpt
           });
-        }
-    } else if (data.type === 'request_presence') {
-      if (data.from !== state.myUser.id) {
-        publishMessage({
-          type: 'respond_presence',
-          user: state.myUser
         });
       }
     } else if (data.type === 'share_waypoint') {
@@ -8063,6 +8190,8 @@ function handleIncomingMessage(data) {
     } else if (data.type === 'sync_tracks') {
       // Réception des traces GPX de la rando envoyées par Jean-Luc ou un participant
       if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+        clearTrackSyncRetries();
+        pendingTrackRequestFromInvite = null;
         const isDifferent = data.forceSync === true ||
           state.tracks.length !== data.tracks.length ||
           state.tracks.some((t, i) => {
@@ -9869,20 +9998,28 @@ async function requestScreenWakeLock() {
   return requestWakeLock();
 }
 
+function resyncRealtimeOnResume() {
+  if (!mqttClient || !mqttClient.connected) {
+    initMqttSync();
+    return;
+  }
+  broadcastMyPosition(true);
+  publishMessage({
+    type: 'request_presence',
+    from: state.myUser.id
+  });
+  if (state.tracks.length === 0) {
+    requestTracksFromRoom({ silent: true });
+    scheduleTrackSyncRetries(false);
+  }
+}
+
 // 1. Réveil automatique lors du déverrouillage de l'écran ou retour sur l'onglet
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     console.log('[App] Réveil de l\'écran / Retour application');
     updateBatteryTelemetry();
-    if (!mqttClient || !mqttClient.connected) {
-      initMqttSync();
-    } else {
-      broadcastMyPosition(true);
-      publishMessage({
-        type: 'request_presence',
-        from: state.myUser.id
-      });
-    }
+    resyncRealtimeOnResume();
 
     if (state.isTrackingGps && !state.isInPocketMode) {
       requestScreenWakeLock();
@@ -9901,15 +10038,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => {
   console.log('[Réseau] Rétablissement de la connexion mobile 4G/5G');
   showToast('📶 Réseau 4G rétabli - Synchronisation...', 'success');
-  if (!mqttClient || !mqttClient.connected) {
-    initMqttSync();
-  } else {
-    broadcastMyPosition(true);
-    publishMessage({
-      type: 'request_presence',
-      from: state.myUser.id
-    });
-  }
+  resyncRealtimeOnResume();
 });
 
 // 3. Notification discrète en cas de passage en zone blanche
@@ -10041,20 +10170,17 @@ function setupEventListeners() {
   if (cancelRoomBtn) cancelRoomBtn.addEventListener('click', () => roomModal.classList.add('hidden'));
   if (saveRoomBtn) {
     saveRoomBtn.addEventListener('click', () => {
-      const val = inputRoom.value.toUpperCase().trim();
-      if (val) {
-        if (val !== state.roomCode) {
-          state.otherUsers.forEach((u, id) => removeUserMarker(id));
-          state.otherUsers.clear();
-          state.roomCode = val;
-          updateRoomDisplay();
-          loadSavedOtherUsersFromStorage();
-          loadWaypointsFromStorage();
+      const rawVal = inputRoom ? inputRoom.value : '';
+      const sanitized = sanitizeRoomCode(rawVal);
+      if (!sanitized) return;
+      if (inputRoom) inputRoom.value = sanitized;
+      if (sanitizeRoomCode(state.roomCode) !== sanitized) {
+        joinRoomDirectly(sanitized, { preserveTracks: true, forceReconnect: true });
+      } else {
+        if (roomModal) roomModal.classList.add('hidden');
+        if (!mqttClient || !mqttClient.connected || mqttConnectedRoom !== sanitized) {
           initMqttSync();
-          syncNativeAndroidSession();
-          saveHikeSessionToStorage();
         }
-        roomModal.classList.add('hidden');
         showToast(`Salon connecté : ${state.roomCode}`, 'success');
       }
     });
@@ -13154,9 +13280,11 @@ async function stopTrackingAndExitApp() {
         setTimeout(() => {
           try { if (mqttClient) mqttClient.end(true); } catch (e) {}
           mqttClient = null;
+          mqttConnectedRoom = null;
         }, 150);
       } catch (e) {
         mqttClient = null;
+        mqttConnectedRoom = null;
       }
     }
 
