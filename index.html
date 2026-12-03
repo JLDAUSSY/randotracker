@@ -58,7 +58,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1457919469523324" crossorigin="anonymous"></script>
 
   <!-- Custom Styles with Cache-Busting v120 -->
-  <link rel="stylesheet" href="styles.css?v=146" />
+  <link rel="stylesheet" href="styles.css?v=147" />
   <style>
     html, body {
       background-color: #020617 !important;
@@ -210,6 +210,17 @@
     <div id="record-live-pill" onclick="openTracksModal()" class="hidden absolute bottom-16 left-3 z-20 px-3 py-2 rounded-2xl bg-rose-950/95 hover:bg-rose-900 text-rose-300 hover:text-white font-black text-xs flex items-center gap-2 border-2 border-rose-500 shadow-2xl backdrop-blur-md transition active:scale-95 cursor-pointer animate-pulse" title="Trace en cours d'enregistrement - Cliquer pour gérer">
       <span class="inline-block w-2.5 h-2.5 rounded-full bg-rose-500"></span>
       <span id="record-live-pill-text">REC 0.00 km</span>
+    </div>
+
+    <!-- BANDEAU GUIDAGE MODE POCHE (INVITÉS QR SUR NAVIGATEUR WEB) -->
+    <div id="qr-guest-pocket-banner" class="hidden absolute bottom-16 left-3 right-16 sm:right-auto sm:max-w-sm z-20 px-3 py-2 rounded-2xl bg-slate-900/95 border-2 border-amber-500/70 text-slate-100 text-[11px] sm:text-xs font-semibold flex items-center gap-2 shadow-2xl backdrop-blur-md" style="display: none;">
+      <span class="flex-1 leading-snug">🔒 <strong class="text-amber-300">Mode invité Web</strong> : touchez « Mode Poche » avant de ranger le téléphone pour garder le GPS actif.</span>
+      <button type="button" id="btn-qr-banner-activate" onclick="activatePocketFromBanner()" class="shrink-0 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] cursor-pointer active:scale-95 transition">
+        Activer
+      </button>
+      <button type="button" id="btn-qr-banner-dismiss" onclick="dismissQrPocketBanner()" class="shrink-0 w-6 h-6 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-black text-xs flex items-center justify-center cursor-pointer" title="Fermer">
+        ✕
+      </button>
     </div>
 
     <!-- BOUTON FLOTTANT MODE POCHE (POUR NAVIGATEURS WEB / INVITÉS QR CODE) -->
@@ -874,6 +885,10 @@
         </div>
 
         <div class="text-xs font-mono font-bold text-emerald-400 bg-slate-800/80 px-4 py-2 rounded-xl border border-slate-700 break-all" id="invite-room-url">
+        </div>
+
+        <div id="invite-pocket-tip" class="w-full text-left text-[11px] text-amber-200 bg-amber-950/50 border border-amber-500/40 rounded-xl px-3 py-2 leading-snug">
+          💡 <strong>Suivi en direct (QR Web) :</strong> si votre invité n'a pas l'appli Google Play, demandez-lui de toucher <strong>« 🔒 Mode Poche »</strong> avant de verrouiller son écran pour éviter que sa position ne se fige.
         </div>
 
         <div class="w-full flex flex-col gap-3">
@@ -2415,6 +2430,6 @@
   </div>
 
   <!-- Main Application Script with Cache-Busting v130 -->
-  <script src="app.js?v=146"></script>
+  <script src="app.js?v=147"></script>
 </body>
 </html>

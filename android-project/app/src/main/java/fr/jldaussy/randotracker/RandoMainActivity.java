@@ -354,7 +354,7 @@ public class RandoMainActivity extends AppCompatActivity {
                 super.onPageFinished(view, url);
                 view.setBackgroundColor(Color.parseColor("#0a1926"));
                 // Flag identifiant l'application Android Native Pure
-                view.evaluateJavascript("window.IS_NATIVE_ANDROID_APP = true; if(window.RandoLogger) { window.RandoLogger.info('NATIVE', 'Architecture Android Native Pure Active'); }", null);
+                view.evaluateJavascript("window.IS_NATIVE_ANDROID_APP = true; if(window.onNativeAndroidReady) { window.onNativeAndroidReady(); } if(window.RandoLogger) { window.RandoLogger.info('NATIVE', 'Architecture Android Native Pure Active'); }", null);
 
                 if (pendingRoom != null && !pendingRoom.isEmpty()) {
                     view.evaluateJavascript("if(window.joinRoomDirectly) window.joinRoomDirectly('" + pendingRoom + "');", null);
@@ -453,6 +453,9 @@ public class RandoMainActivity extends AppCompatActivity {
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == PERMISSION_REQ_CODE) {
+            if (hasLocationPermission()) {
+                startGpsService();
+            }
             if (webView != null) {
                 webView.evaluateJavascript("if(window.onNativePermissionsGranted) { window.onNativePermissionsGranted(); }", null);
             }
@@ -497,7 +500,7 @@ public class RandoMainActivity extends AppCompatActivity {
         super.onResume();
         if (webView != null) {
             webView.onResume();
-            webView.evaluateJavascript("if(typeof window.syncNativeRecordedPoints === 'function') window.syncNativeRecordedPoints();", null);
+            webView.evaluateJavascript("if(typeof window.syncNativeRecordedPoints === 'function') window.syncNativeRecordedPoints(); if(typeof window.resyncRealtimeOnResume === 'function') window.resyncRealtimeOnResume();", null);
         }
     }
 

@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.27 (66) • Cache v146`,
+        `Version : v1.4.27 (66) • Cache v147`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -467,6 +467,15 @@ function syncNativeAndroidSession() {
 window.onNativeAndroidReady = function() {
   syncNativeAndroidSession();
   updatePocketModeButtonVisibility();
+};
+
+window.onNativePermissionsGranted = function() {
+  console.log('[NativeBridge] Permissions Android accordées : démarrage service natif & GPS...');
+  syncNativeAndroidSession();
+  updatePocketModeButtonVisibility();
+  if (!gpsUserStoppedManually && typeof navigator !== 'undefined' && navigator.geolocation) {
+    startGpsWatch(true);
+  }
 };
 
 // ============================================================================
@@ -1123,6 +1132,9 @@ function applyRoleUI() {
   state.otherUsers.forEach(u => createOrUpdateUserMarker(u));
   renderUsersList();
   renderQuickTracksBar();
+  if (typeof updateQrGuestPocketBanner === 'function') {
+    updateQrGuestPocketBanner();
+  }
 }
 
 function openGuestTrackView() {
@@ -6758,7 +6770,27 @@ function playOffTrackAlertSound() {
 }
 
 
+let gpsCurrentHighAccuracy = true;
+let gpsRetryTimer = null;
+let gpsHighAccUpgradeTimer = null;
+let gpsLastBroadcastPos = null;
+let gpsConsecutiveErrors = 0;
+let gpsUserStoppedManually = false;
+let gpsPollInFlight = false;
+let lastGpsRewatchTime = 0;
+
 function startGpsWatch(useHighAccuracy = true) {
+  gpsUserStoppedManually = false;
+  gpsCurrentHighAccuracy = Boolean(useHighAccuracy);
+  if (gpsRetryTimer) {
+    clearTimeout(gpsRetryTimer);
+    gpsRetryTimer = null;
+  }
+  if (gpsHighAccUpgradeTimer) {
+    clearTimeout(gpsHighAccUpgradeTimer);
+    gpsHighAccUpgradeTimer = null;
+  }
+
   const navBubble = document.getElementById('nav-gps-bubble');
   const navIcon = document.getElementById('nav-gps-icon');
   const navLabel = document.getElementById('nav-gps-label');
@@ -6781,6 +6813,7 @@ function startGpsWatch(useHighAccuracy = true) {
       return;
     }
 
+    gpsConsecutiveErrors = 0;
     const now = Date.now();
     const lat = pos.coords.latitude;
     const lon = pos.coords.longitude;
@@ -6795,11 +6828,27 @@ function startGpsWatch(useHighAccuracy = true) {
       stepDist = calculateDistance(state.lastGpsPos.lat, state.lastGpsPos.lon, lat, lon);
     }
 
-    // Détermination de la vitesse instantanée réelle
+    if (!state.lastSpeedAnchorPos || !state.lastSpeedAnchorTime) {
+      state.lastSpeedAnchorPos = { lat, lon };
+      state.lastSpeedAnchorTime = now;
+    }
+    const anchorDist = calculateDistance(state.lastSpeedAnchorPos.lat, state.lastSpeedAnchorPos.lon, lat, lon);
+    const dtAnchorSec = (now - state.lastSpeedAnchorTime) / 1000;
+
+    // Détermination de la vitesse instantanée réelle (y compris intervalles > 35s ou multi-ticks lents)
     let instantSpeed = rawSpeed;
-    if (instantSpeed < 0.6 && stepDist > 0.003 && dtSec > 0 && dtSec < 35) {
-      const derivedSpeed = (stepDist / (dtSec / 3600));
-      if (derivedSpeed < 20) instantSpeed = derivedSpeed;
+    if (instantSpeed < 0.6) {
+      if (stepDist > 0.003 && dtSec > 0 && dtSec < 180) {
+        const derivedSpeed = (stepDist / (dtSec / 3600));
+        if (derivedSpeed < 20) instantSpeed = derivedSpeed;
+      } else if (anchorDist > 0.004 && dtAnchorSec > 0 && dtAnchorSec < 180) {
+        const anchorDerivedSpeed = (anchorDist / (dtAnchorSec / 3600));
+        if (anchorDerivedSpeed < 20) instantSpeed = anchorDerivedSpeed;
+      }
+    }
+    if (anchorDist > 0.004 || dtAnchorSec >= 6) {
+      state.lastSpeedAnchorPos = { lat, lon };
+      state.lastSpeedAnchorTime = now;
     }
 
     // Seuil de détection de marche active vs arrêt / pause (1.0 km/h)
@@ -6831,6 +6880,16 @@ function startGpsWatch(useHighAccuracy = true) {
 
     state.lastGpsPos = { lat, lon };
     state.lastGpsTimestamp = now;
+
+    if (!gpsCurrentHighAccuracy && !gpsHighAccUpgradeTimer) {
+      gpsHighAccUpgradeTimer = setTimeout(() => {
+        gpsHighAccUpgradeTimer = null;
+        if (!gpsUserStoppedManually && state.isTrackingGps && !gpsCurrentHighAccuracy) {
+          console.log('[GPS] Remontée automatique vers haute précision satellite...');
+          startGpsWatch(true);
+        }
+      }, 25000);
+    }
 
     state.isTrackingGps = true;
     updateBatteryTelemetry();
@@ -6923,7 +6982,15 @@ function startGpsWatch(useHighAccuracy = true) {
       }
     }
 
-    broadcastMyPosition(justResumed);
+    const movedSinceBroadcastM = (gpsLastBroadcastPos && typeof gpsLastBroadcastPos.lat === 'number' && typeof gpsLastBroadcastPos.lon === 'number')
+      ? (calculateDistance(gpsLastBroadcastPos.lat, gpsLastBroadcastPos.lon, lat, lon) * 1000)
+      : 999999;
+    const shouldForceBroadcast = Boolean(
+      justResumed ||
+      !gpsLastBroadcastPos ||
+      (movedSinceBroadcastM >= 12 && (now - lastMqttBroadcastTime >= 3000))
+    );
+    broadcastMyPosition(shouldForceBroadcast);
 
     const emergencyModal = document.getElementById('emergency-modal');
     if (emergencyModal && !emergencyModal.classList.contains('hidden')) {
@@ -7008,10 +7075,43 @@ function startGpsWatch(useHighAccuracy = true) {
   const onPositionError = (err) => {
     console.warn(`[GPS] Erreur (highAcc=${useHighAccuracy}):`, err.code, err.message);
 
-    // Ne pas tuer le suivi en cas de simple dépassement de délai (code 3) : laisser watchPosition actif
+    if (err.code === 1) {
+      stopGpsWatch({ manual: false, sendLeft: false });
+      showToast("Autorisation GPS refusée. Veuillez autoriser la localisation dans les réglages de votre navigateur.", 'warning');
+      return;
+    }
+
+    // Ne jamais tuer le suivi en cas de simple dépassement de délai (code 3) ou perte temporaire (code 2)
     if (err.code === 3) {
+      const stale = !state.lastGpsTimestamp || (Date.now() - state.lastGpsTimestamp > 15000);
+      if (useHighAccuracy && stale) {
+        startGpsWatch(false);
+        return;
+      }
+      if (!useHighAccuracy && !gpsHighAccUpgradeTimer) {
+        gpsHighAccUpgradeTimer = setTimeout(() => {
+          gpsHighAccUpgradeTimer = null;
+          if (!gpsUserStoppedManually) startGpsWatch(true);
+        }, 20000);
+      }
+      return;
+    }
+
+    if (err.code === 2) {
+      gpsConsecutiveErrors++;
       if (useHighAccuracy) {
         startGpsWatch(false);
+        return;
+      }
+      if (!gpsRetryTimer) {
+        const retryDelayMs = Math.min(30000, 8000 * gpsConsecutiveErrors);
+        gpsRetryTimer = setTimeout(() => {
+          gpsRetryTimer = null;
+          if (!gpsUserStoppedManually) startGpsWatch(true);
+        }, retryDelayMs);
+      }
+      if (gpsConsecutiveErrors <= 2) {
+        showToast("Signal GPS temporairement indisponible, recherche en cours...", 'warning');
       }
       return;
     }
@@ -7021,31 +7121,30 @@ function startGpsWatch(useHighAccuracy = true) {
       return;
     }
 
-    stopGpsWatch();
-    let explication = err.message;
-    if (err.code === 1) {
-      explication = "Autorisation GPS refusée. Veuillez autoriser la localisation dans les réglages de votre navigateur.";
-    } else if (err.code === 2) {
-      explication = "Signal GPS indisponible. Activez la localisation de votre téléphone.";
-    } else if (err.code === 3) {
-      explication = "Délai de réponse GPS dépassé.";
+    if (!gpsRetryTimer) {
+      gpsRetryTimer = setTimeout(() => {
+        gpsRetryTimer = null;
+        if (!gpsUserStoppedManually) startGpsWatch(true);
+      }, 15000);
     }
-
-    showToast(explication, 'warning');
   };
 
-  navigator.geolocation.getCurrentPosition(onPositionSuccess, onPositionError, {
-    enableHighAccuracy: useHighAccuracy,
-    timeout: 10000,
-    maximumAge: 60000 // Retour immédiat du cache réseau/cellulaire comme dans RandoFinder
-  });
+  navigator.geolocation.getCurrentPosition(
+    onPositionSuccess,
+    (err) => { console.warn('[GPS] getCurrentPosition initial:', err.code, err.message); },
+    {
+      enableHighAccuracy: useHighAccuracy,
+      timeout: 15000,
+      maximumAge: 30000 // Retour immédiat du cache récent sans rétrograder watchPosition en cas de timeout
+    }
+  );
 
   if (state.gpsWatchId !== null) {
     navigator.geolocation.clearWatch(state.gpsWatchId);
   }
   state.gpsWatchId = navigator.geolocation.watchPosition(onPositionSuccess, onPositionError, {
     enableHighAccuracy: useHighAccuracy,
-    timeout: 12000,
+    timeout: 20000,
     maximumAge: 5000
   });
 
@@ -7191,13 +7290,20 @@ function unlockAndStartKeepAlive() {
     }
     const playPromise = silentAudioKeeper.play();
     if (playPromise !== undefined) {
-      playPromise.catch((err) => {
-        console.warn('[KeepAlive] Lecture audio différée:', err);
+      playPromise.then(() => {
+        isAudioUnlocked = true;
+        console.log('[KeepAlive] Moteur audio et maintien d\'arrière-plan déverrouillé avec succès');
+      }).catch((err) => {
+        isAudioUnlocked = false;
+        console.warn('[KeepAlive] Lecture audio différée (interaction requise):', err);
       });
+    } else {
+      isAudioUnlocked = true;
     }
 
-    isAudioUnlocked = true;
-    console.log('[KeepAlive] Moteur audio et maintien d\'arrière-plan déverrouillé avec succès');
+    if (!window.IS_NATIVE_ANDROID_APP && state.isTrackingGps && !screenWakeLock && document.visibilityState === 'visible') {
+      requestWakeLock();
+    }
 
     // Enregistrement MediaSession Système pour empêcher Android d'endormir le JS
     if ('mediaSession' in navigator) {
@@ -7302,12 +7408,20 @@ function startGpsWorkerHeartbeat(onSuccessCallback) {
         const lastTime = state.lastGpsTimestamp || 0;
 
         // 1. Interrogation matérielle GPS si aucun point récent (< 7s)
-        if (now - lastTime >= 7000 && navigator.geolocation) {
+        if (now - lastTime >= 7000 && navigator.geolocation && !gpsPollInFlight) {
+          gpsPollInFlight = true;
           navigator.geolocation.getCurrentPosition(
-            onSuccessCallback,
-            (err) => { console.warn('[GPS Worker Heartbeat] Refresh matériel passif:', err.code); },
-            { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+            (p) => { gpsPollInFlight = false; onSuccessCallback(p); },
+            (err) => { gpsPollInFlight = false; console.warn('[GPS Worker Heartbeat] Refresh matériel passif:', err.code); },
+            { enableHighAccuracy: true, timeout: 12000, maximumAge: 3000 }
           );
+        }
+
+        // 1bis. Réarmer silencieusement watchPosition s'il s'est figé en onglet visible (> 35s sans point)
+        if (document.visibilityState === 'visible' && lastTime > 0 && (now - lastTime >= 35000) && (now - lastGpsRewatchTime >= 35000) && !gpsUserStoppedManually) {
+          lastGpsRewatchTime = now;
+          console.log('[GPS Worker] Relance watchPosition figé (> 35s)...');
+          startGpsWatch(true);
         }
 
         // 2. Reconnexion automatique MQTT si déconnecté en arrière-plan
@@ -7315,8 +7429,8 @@ function startGpsWorkerHeartbeat(onSuccessCallback) {
           console.log('[GPS Worker Heartbeat] MQTT déconnecté, reconnexion immédiate...');
           initMqttSync();
         } else if (state.lastGpsPos) {
-          // 3. Maintien d'émission réseau MQTT en arrière-plan vers les autres marcheurs
-          broadcastMyPosition(false);
+          // 3. Maintien d'émission réseau MQTT en arrière-plan vers les autres marcheurs (sans masquer un GPS figé)
+          broadcastMyPosition(false, { isHeartbeatOnly: true });
         }
 
         // 4. Maintien Audio
@@ -7361,12 +7475,17 @@ function startGpsForcedWatchdog(onSuccessCallback) {
     if (state.isTrackingGps && navigator.geolocation) {
       const now = Date.now();
       const lastTime = state.lastGpsTimestamp || 0;
-      if (now - lastTime >= 7000) {
+      if (now - lastTime >= 7000 && !gpsPollInFlight) {
+        gpsPollInFlight = true;
         navigator.geolocation.getCurrentPosition(
-          onSuccessCallback,
-          (e) => { console.warn('[GPS Watchdog] Polling passif:', e.code); },
-          { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+          (p) => { gpsPollInFlight = false; onSuccessCallback(p); },
+          (e) => { gpsPollInFlight = false; console.warn('[GPS Watchdog] Polling passif:', e.code); },
+          { enableHighAccuracy: true, timeout: 12000, maximumAge: 3000 }
         );
+      }
+      if (document.visibilityState === 'visible' && lastTime > 0 && (now - lastTime >= 35000) && (now - lastGpsRewatchTime >= 35000) && !gpsUserStoppedManually) {
+        lastGpsRewatchTime = now;
+        startGpsWatch(true);
       }
     }
   }, 7000);
@@ -7379,7 +7498,22 @@ function stopGpsForcedWatchdog() {
   }
 }
 
-function stopGpsWatch() {
+function stopGpsWatch(options = {}) {
+  const manual = (options && options.manual !== undefined) ? Boolean(options.manual) : true;
+  const sendLeft = (options && options.sendLeft !== undefined) ? Boolean(options.sendLeft) : true;
+
+  if (manual) {
+    gpsUserStoppedManually = true;
+  }
+  if (gpsRetryTimer) {
+    clearTimeout(gpsRetryTimer);
+    gpsRetryTimer = null;
+  }
+  if (gpsHighAccUpgradeTimer) {
+    clearTimeout(gpsHighAccUpgradeTimer);
+    gpsHighAccUpgradeTimer = null;
+  }
+
   if (state.gpsWatchId !== null) {
     navigator.geolocation.clearWatch(state.gpsWatchId);
     state.gpsWatchId = null;
@@ -7397,7 +7531,7 @@ function stopGpsWatch() {
   stopBackgroundKeepAlive();
   releaseWakeLock();
 
-  if (typeof publishMessage === 'function') {
+  if (sendLeft && typeof publishMessage === 'function') {
     try {
       publishMessage({
         type: 'user_left',
@@ -7472,6 +7606,7 @@ function enterPocketMode() {
   updatePocketModeTelemetry();
   if (pocketModeInterval) clearInterval(pocketModeInterval);
   pocketModeInterval = setInterval(updatePocketModeTelemetry, 4000);
+  if (typeof updateQrGuestPocketBanner === 'function') updateQrGuestPocketBanner();
 
   showToast('🔒 Mode Poche activé : Écran noir économe & touches sécurisées', 'success');
 }
@@ -7558,6 +7693,7 @@ function exitPocketMode() {
     initCompassListener();
   }
   showToast('🔓 Écran déverrouillé', 'info');
+  if (typeof updateQrGuestPocketBanner === 'function') updateQrGuestPocketBanner();
   ensureBarsVisible();
 }
 
@@ -7631,6 +7767,29 @@ function updatePocketModeButtonVisibility() {
       profileBtn.style.display = 'flex';
     }
   }
+  updateQrGuestPocketBanner();
+}
+
+function updateQrGuestPocketBanner() {
+  const banner = document.getElementById('qr-guest-pocket-banner');
+  if (!banner) return;
+  const isNative = Boolean(window.IS_NATIVE_ANDROID_APP || typeof window.AndroidBridge !== 'undefined');
+  let dismissed = false;
+  try {
+    dismissed = sessionStorage.getItem('rando_qr_pocket_banner_dismissed') === '1';
+  } catch (e) {}
+  const shouldShow = Boolean(state.isQrGuest && !state.isInPocketMode && !isNative && !dismissed);
+  banner.classList.toggle('hidden', !shouldShow);
+  banner.style.display = shouldShow ? 'flex' : 'none';
+}
+
+function dismissQrPocketBanner() {
+  try { sessionStorage.setItem('rando_qr_pocket_banner_dismissed', '1'); } catch (e) {}
+  updateQrGuestPocketBanner();
+}
+
+function activatePocketFromBanner() {
+  enterPocketMode();
 }
 
 // ============================================================================
@@ -7950,6 +8109,12 @@ function joinRoomDirectly(newRoomCode, options = {}) {
 
     syncNativeAndroidSession();
     saveHikeSessionToStorage();
+  } else {
+    syncNativeAndroidSession();
+  }
+
+  if (!gpsUserStoppedManually && state.gpsWatchId === null && typeof navigator !== 'undefined' && navigator.geolocation) {
+    startGpsWatch(true);
   }
 
   // Fermer les modales ouvertes
@@ -8154,6 +8319,11 @@ function initMqttSync() {
             hasTracks: state.tracks.length > 0
           });
 
+          // 1bis. Si une position GPS a déjà été acquise avant la connexion MQTT, la diffuser aussitôt
+          if (state.myUser && typeof state.myUser.lat === 'number' && typeof state.myUser.lon === 'number' && !isNaN(state.myUser.lat) && !isNaN(state.myUser.lon)) {
+            broadcastMyPosition(true);
+          }
+
           // 2. Demander la présence immédiate de tous les membres déjà présents
           publishMessage({
             type: 'request_presence',
@@ -8274,10 +8444,14 @@ function publishMessage(payload) {
 let lastMqttBroadcastTime = 0;
 let pendingBroadcastTimeout = null;
 
-function broadcastMyPosition(forceNow = false) {
+function broadcastMyPosition(forceNow = false, options = {}) {
   try {
     const now = Date.now();
-    state.myUser.lastSeen = now;
+    const isHeartbeatOnly = Boolean(options && options.isHeartbeatOnly);
+    const gpsIsRecent = Boolean(state.lastGpsTimestamp && (now - state.lastGpsTimestamp < 90000));
+    if (!isHeartbeatOnly || gpsIsRecent) {
+      state.myUser.lastSeen = now;
+    }
     createOrUpdateUserMarker(state.myUser);
     renderUsersList();
     refreshActiveUserPopups();
@@ -8286,11 +8460,18 @@ function broadcastMyPosition(forceNow = false) {
 
     // Calcul de la cadence adaptative :
     // 1. Haute urgence / Alerte (SOS ou >50m sortie de trace) : 2.5 secondes (2500ms)
-    // 2. Pause / Stationnaire (< 0.8 km/h ou auto-pause) : 45 secondes (45000ms Eco-Pause)
+    // 2. Pause / Stationnaire (< 0.8 km/h ou auto-pause) : 45 secondes (45000ms Eco-Pause), sauf si déplacement >= 12m
     // 3. Déplacement normal à pied : 8.0 secondes (Cadence optimale marcheur ~8s / 7000-8000ms)
     let minCadenceMs = 8000;
     const isStationary = state.myUser.isAutoPaused || (typeof state.myUser.speed === 'number' && state.myUser.speed < 0.8 && (!state.lastGpsPos || state.myUser.speed <= 0.2));
     const isUrgent = state.myUser.isSos || state.wasOffTrackAlerted || (state.offTrackCounter && state.offTrackCounter >= 2);
+    const hasValidCoords = Boolean(
+      typeof state.myUser.lat === 'number' && !isNaN(state.myUser.lat) &&
+      typeof state.myUser.lon === 'number' && !isNaN(state.myUser.lon)
+    );
+    const movedSinceBroadcastM = (hasValidCoords && gpsLastBroadcastPos && typeof gpsLastBroadcastPos.lat === 'number' && typeof gpsLastBroadcastPos.lon === 'number')
+      ? (calculateDistance(gpsLastBroadcastPos.lat, gpsLastBroadcastPos.lon, state.myUser.lat, state.myUser.lon) * 1000)
+      : 0;
 
     if (isUrgent) {
       minCadenceMs = 2500;
@@ -8298,6 +8479,9 @@ function broadcastMyPosition(forceNow = false) {
       minCadenceMs = 45000;
     } else {
       minCadenceMs = 8000;
+    }
+    if (movedSinceBroadcastM >= 12) {
+      minCadenceMs = Math.min(minCadenceMs, 5000);
     }
 
     const elapsed = now - lastMqttBroadcastTime;
@@ -8316,7 +8500,30 @@ function broadcastMyPosition(forceNow = false) {
       pendingBroadcastTimeout = null;
     }
 
+    const isMqttConnected = Boolean(mqttClient && mqttClient.connected);
+    if (!isMqttConnected) {
+      // Ne pas figer lastMqttBroadcastTime ni gpsLastBroadcastPos si MQTT est déconnecté
+      if (state.broadcastChannel) {
+        try {
+          state.broadcastChannel.postMessage({
+            type: 'update_position',
+            user: state.myUser,
+            senderId: state.myUser.id,
+            room: sanitizeRoomCode(state.roomCode) || 'RANDO-2026',
+            timestamp: now
+          });
+        } catch (e) {}
+      }
+      if (!mqttClient || mqttClient.disconnected) {
+        try { initMqttSync(); } catch (e) {}
+      }
+      return;
+    }
+
     lastMqttBroadcastTime = now;
+    if (hasValidCoords) {
+      gpsLastBroadcastPos = { lat: state.myUser.lat, lon: state.myUser.lon };
+    }
 
     publishMessage({
       type: 'update_position',
@@ -8325,6 +8532,23 @@ function broadcastMyPosition(forceNow = false) {
   } catch (e) {
     console.warn('[BroadcastMyPosition] Erreur:', e);
   }
+}
+
+function mergeIncomingUser(user) {
+  if (!user || !user.id) return user;
+  const existing = state.otherUsers.get(user.id);
+  const hasIncomingPos = typeof user.lat === 'number' && !isNaN(user.lat) && typeof user.lon === 'number' && !isNaN(user.lon);
+  const hasExistingPos = existing && typeof existing.lat === 'number' && !isNaN(existing.lat) && typeof existing.lon === 'number' && !isNaN(existing.lon);
+  const merged = existing ? Object.assign({}, existing, user) : Object.assign({}, user);
+  if (!hasIncomingPos && hasExistingPos) {
+    merged.lat = existing.lat;
+    merged.lon = existing.lon;
+    if (existing.ele !== undefined && existing.ele !== null) merged.ele = existing.ele;
+    if (existing.accuracy !== undefined && existing.accuracy !== null) merged.accuracy = existing.accuracy;
+  }
+  merged.lastSeen = Date.now();
+  merged._lastStaleBadgeRender = 0;
+  return merged;
 }
 
 function isSameNameCloneUser(user) {
@@ -8357,14 +8581,14 @@ function handleIncomingMessage(data) {
         if (typeof dismissedUserIds !== 'undefined' && dismissedUserIds.has(user.id)) return;
         const isClone = isSameNameCloneUser(user);
         if (!isClone) {
-          if (!user.lastSeen) user.lastSeen = Date.now();
-          state.otherUsers.set(user.id, user);
+          const mergedUser = mergeIncomingUser(user);
+          state.otherUsers.set(mergedUser.id, mergedUser);
           deduplicateUsersByName();
-          createOrUpdateUserMarker(user);
+          createOrUpdateUserMarker(mergedUser);
           saveOtherUsersToStorage();
           renderUsersList();
           refreshActiveUserPopups();
-          showToast(`👋 ${user.name || 'Un marcheur'} a rejoint la rando !`, 'info');
+          showToast(`👋 ${mergedUser.name || 'Un marcheur'} a rejoint la rando !`, 'info');
 
           // Répondre IMMÉDIATEMENT au nouvel arrivant avec notre présence
           publishMessage({
@@ -8386,10 +8610,10 @@ function handleIncomingMessage(data) {
           return; // Ignore les marqueurs d'un clone de soi-même
         }
         if (state.otherUsers.size < (MAX_USERS - 1) || state.otherUsers.has(user.id)) {
-          if (!user.lastSeen) user.lastSeen = Date.now();
-          state.otherUsers.set(user.id, user);
+          const mergedUser = mergeIncomingUser(user);
+          state.otherUsers.set(mergedUser.id, mergedUser);
           deduplicateUsersByName();
-          createOrUpdateUserMarker(user);
+          createOrUpdateUserMarker(mergedUser);
           saveOtherUsersToStorage();
           renderUsersList();
           refreshActiveUserPopups();
@@ -10244,6 +10468,31 @@ async function requestScreenWakeLock() {
 
 function resyncRealtimeOnResume() {
   try { syncNativeRecordedPoints(); } catch (e) {}
+
+  // Toujours réarmer ou rafraîchir le GPS au retour au premier plan (indépendamment de l'état MQTT)
+  if (!gpsUserStoppedManually && typeof navigator !== 'undefined' && navigator.geolocation) {
+    const gpsStale = !state.lastGpsTimestamp || (Date.now() - state.lastGpsTimestamp > 15000);
+    if (state.gpsWatchId === null || !state.isTrackingGps || gpsStale) {
+      startGpsWatch(true);
+    } else {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          state.myUser.lat = pos.coords.latitude;
+          state.myUser.lon = pos.coords.longitude;
+          if (typeof pos.coords.altitude === 'number' && !isNaN(pos.coords.altitude)) {
+            state.myUser.ele = Math.round(pos.coords.altitude);
+          }
+          state.myUser.accuracy = pos.coords.accuracy || state.myUser.accuracy || 10;
+          state.lastGpsPos = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+          state.lastGpsTimestamp = Date.now();
+          broadcastMyPosition(true);
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    }
+  }
+
   if (!mqttClient || !mqttClient.connected) {
     initMqttSync();
     return;
@@ -10590,10 +10839,15 @@ function cleanStaleUsers() {
   deduplicateUsersByName();
 
   state.otherUsers.forEach((user, id) => {
-    if (now - (user.lastSeen || 0) > maxAgeMs) {
+    const ageMs = now - (user.lastSeen || 0);
+    if (ageMs > maxAgeMs) {
       console.log(`[Watchdog] Nettoyage participant expiré (> 5h) : ${user.name} (${id})`);
       removeUserMarker(id);
       state.otherUsers.delete(id);
+      changed = true;
+    } else if (ageMs > 2 * 60 * 1000 && (!user._lastStaleBadgeRender || now - user._lastStaleBadgeRender >= 60000)) {
+      user._lastStaleBadgeRender = now;
+      createOrUpdateUserMarker(user);
       changed = true;
     }
   });
@@ -14154,6 +14408,13 @@ window.buildSuricateClipboardText = buildSuricateClipboardText;
 window.reportSuricateAtPosition = reportSuricateAtPosition;
 window.reportSuricateAtMyPosition = reportSuricateAtMyPosition;
 window.reportSuricateFromWaypointModal = reportSuricateFromWaypointModal;
+window.resyncRealtimeOnResume = resyncRealtimeOnResume;
+window.broadcastMyPosition = broadcastMyPosition;
+window.startGpsWatch = startGpsWatch;
+window.stopGpsWatch = stopGpsWatch;
+window.updateQrGuestPocketBanner = updateQrGuestPocketBanner;
+window.dismissQrPocketBanner = dismissQrPocketBanner;
+window.activatePocketFromBanner = activatePocketFromBanner;
 
 window.state = state;
 

@@ -30,6 +30,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
@@ -79,11 +81,33 @@ public class RandoGpsForegroundService extends Service {
     private PowerManager.WakeLock wakeLock;
     private LocationListener locationListener;
     private MqttClient mqttClient;
+    private MqttCallback nativeMqttCallback;
     private long lastNativeBroadcastTime = 0L;
+    private long lastGpsFixTime = 0L;
+    private double lastBroadcastLat = Double.NaN;
+    private double lastBroadcastLon = Double.NaN;
+    private int currentBrokerIndex = 0;
+    private static final String[] MQTT_BROKERS = new String[]{
+        "tcp://broker.emqx.io:1883",
+        "tcp://broker.hivemq.com:1883"
+    };
     private final ExecutorService networkExecutor = Executors.newSingleThreadExecutor();
 
+    public static String sanitizeRoomCodeNative(String rawRoom) {
+        if (rawRoom == null) return "";
+        String s = rawRoom.trim().toUpperCase(Locale.ROOT);
+        if (s.isEmpty()) return "";
+        try {
+            s = Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        } catch (Exception ignored) {}
+        return s.replaceAll("[^A-Z0-9_-]", "_");
+    }
+
     public static void updateSessionConfig(Context context, String room, String userId, String name, String role, String color, String icon, boolean isSos) {
-        if (room != null && !room.trim().isEmpty()) activeRoom = room.trim();
+        if (room != null && !room.trim().isEmpty()) {
+            String sanitized = sanitizeRoomCodeNative(room);
+            if (!sanitized.isEmpty()) activeRoom = sanitized;
+        }
         if (userId != null && !userId.trim().isEmpty()) activeUserId = userId.trim();
         if (name != null && !name.trim().isEmpty()) activeUserName = name.trim();
         if (role != null && !role.trim().isEmpty()) activeUserRole = role.trim();
@@ -130,7 +154,9 @@ public class RandoGpsForegroundService extends Service {
     private void loadSavedConfig() {
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            activeRoom = prefs.getString("room", "RANDO-2026");
+            String rawSavedRoom = prefs.getString("room", "RANDO-2026");
+            String sanitizedSaved = sanitizeRoomCodeNative(rawSavedRoom);
+            activeRoom = sanitizedSaved.isEmpty() ? "RANDO-2026" : sanitizedSaved;
             activeUserId = prefs.getString("userId", "");
             if (activeUserId.isEmpty()) {
                 activeUserId = "user_droid_" + (System.currentTimeMillis() % 10000);
@@ -452,14 +478,22 @@ public class RandoGpsForegroundService extends Service {
 
     private void broadcastNativeLocation(Location loc) {
         if (loc == null) return;
-        if (LocationManager.NETWORK_PROVIDER.equals(loc.getProvider()) && loc.hasAccuracy() && loc.getAccuracy() > 150.0f) {
-            return;
+        long now = System.currentTimeMillis();
+        if (LocationManager.GPS_PROVIDER.equals(loc.getProvider())) {
+            lastGpsFixTime = now;
+        } else if (LocationManager.NETWORK_PROVIDER.equals(loc.getProvider())) {
+            if (loc.hasAccuracy() && loc.getAccuracy() > 150.0f) {
+                return;
+            }
+            if (lastGpsFixTime > 0L && (now - lastGpsFixTime < 90000L)) {
+                return;
+            }
         }
-        String room = (activeRoom != null && !activeRoom.trim().isEmpty()) ? activeRoom.trim() : "RANDO-2026";
+        String sanitizedRoom = sanitizeRoomCodeNative(activeRoom);
+        if (sanitizedRoom.isEmpty()) sanitizedRoom = "RANDO-2026";
         String userId = (activeUserId != null && !activeUserId.trim().isEmpty()) ? activeUserId.trim() : "user_droid";
         String userName = (activeUserName != null && !activeUserName.trim().isEmpty()) ? activeUserName.trim() : "Randonneur";
 
-        long now = System.currentTimeMillis();
         if (trackingStartTime > 0L && (now - trackingStartTime >= MAX_TRACKING_DURATION_MS)) {
             stopForeground(true);
             stopSelf();
@@ -467,16 +501,24 @@ public class RandoGpsForegroundService extends Service {
         }
 
         float speedKmh = loc.hasSpeed() ? (loc.getSpeed() * 3.6f) : 0f;
+        float movedM = 0f;
+        if (!Double.isNaN(lastBroadcastLat) && !Double.isNaN(lastBroadcastLon)) {
+            float[] res = new float[1];
+            Location.distanceBetween(lastBroadcastLat, lastBroadcastLon, loc.getLatitude(), loc.getLongitude(), res);
+            movedM = res[0];
+        }
+        boolean hasSignificantMove = Double.isNaN(lastBroadcastLat) || movedM >= 12.0f;
         long minInterval = (speedKmh < 0.8f && !activeIsSos) ? 40000L : 3500L;
+        if (hasSignificantMove && !activeIsSos) {
+            minInterval = Math.min(minInterval, 5000L);
+        }
         if (now - lastNativeBroadcastTime < minInterval) {
             return;
         }
-        lastNativeBroadcastTime = now;
 
         try {
             ensureMqttConnected();
             if (mqttClient != null && mqttClient.isConnected()) {
-                String sanitizedRoom = room.replaceAll("[^a-zA-Z0-9_-]", "_");
                 String topic = "randotracker/v1/rooms/" + sanitizedRoom + "/events";
 
                 JSONObject userObj = new JSONObject();
@@ -499,12 +541,15 @@ public class RandoGpsForegroundService extends Service {
                 payload.put("type", "update_position");
                 payload.put("user", userObj);
                 payload.put("senderId", userId);
-                payload.put("room", room);
+                payload.put("room", sanitizedRoom);
                 payload.put("timestamp", now);
 
                 MqttMessage mqttMsg = new MqttMessage(payload.toString().getBytes(StandardCharsets.UTF_8));
                 mqttMsg.setQos(0);
                 mqttClient.publish(topic, mqttMsg);
+                lastNativeBroadcastTime = now;
+                lastBroadcastLat = loc.getLatitude();
+                lastBroadcastLon = loc.getLongitude();
             }
         } catch (Exception e) {
             e.printStackTrace();
@@ -522,70 +567,88 @@ public class RandoGpsForegroundService extends Service {
     }
 
     private synchronized void ensureMqttConnected() {
-        try {
-            if (mqttClient == null) {
-                String broker = "tcp://broker.emqx.io:1883";
-                String clientId = "RandoTracker_Native_" + (activeUserId.isEmpty() ? "gen" : activeUserId) + "_" + (System.currentTimeMillis() % 100000);
-                mqttClient = new MqttClient(broker, clientId, new MemoryPersistence());
+        for (int attempt = 0; attempt < MQTT_BROKERS.length; attempt++) {
+            int idx = (currentBrokerIndex + attempt) % MQTT_BROKERS.length;
+            String broker = MQTT_BROKERS[idx];
+            try {
+                if (mqttClient != null && !mqttClient.isConnected() && !broker.equals(mqttClient.getServerURI())) {
+                    try { mqttClient.close(); } catch (Exception ignored) {}
+                    mqttClient = null;
+                }
+                if (mqttClient == null) {
+                    String clientId = "RandoTracker_Native_" + (activeUserId.isEmpty() ? "gen" : activeUserId) + "_" + (System.currentTimeMillis() % 100000);
+                    mqttClient = new MqttClient(broker, clientId, new MemoryPersistence());
+                    if (nativeMqttCallback != null) {
+                        mqttClient.setCallback(nativeMqttCallback);
+                    }
+                }
+                if (!mqttClient.isConnected()) {
+                    MqttConnectOptions connOpts = new MqttConnectOptions();
+                    connOpts.setCleanSession(true);
+                    connOpts.setAutomaticReconnect(true);
+                    connOpts.setConnectionTimeout(8);
+                    connOpts.setKeepAliveInterval(20);
+                    mqttClient.connect(connOpts);
+                    mqttClient.subscribe("randotracker/v1/rooms/+/events", 1);
+                    mqttClient.subscribe("randotracker/+/broadcast_announcement", 1);
+                }
+                if (mqttClient.isConnected()) {
+                    currentBrokerIndex = idx;
+                    return;
+                }
+            } catch (Exception e) {
+                try { if (mqttClient != null) mqttClient.close(); } catch (Exception ignored) {}
+                mqttClient = null;
             }
-            if (!mqttClient.isConnected()) {
-                MqttConnectOptions connOpts = new MqttConnectOptions();
-                connOpts.setCleanSession(true);
-                connOpts.setAutomaticReconnect(true);
-                connOpts.setConnectionTimeout(10);
-                connOpts.setKeepAliveInterval(20);
-                mqttClient.connect(connOpts);
-                mqttClient.subscribe("randotracker/v1/rooms/+/events", 1);
-                mqttClient.subscribe("randotracker/+/broadcast_announcement", 1);
-            }
-        } catch (Exception e) {}
+        }
     }
 
     private void initMqttListener() {
+        nativeMqttCallback = new MqttCallback() {
+            @Override
+            public void connectionLost(Throwable cause) {}
+
+            @Override
+            public void messageArrived(String topic, MqttMessage message) throws Exception {
+                try {
+                    if (topic != null && (topic.contains("broadcast_announcement") || topic.contains("/events"))) {
+                        String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
+                        if (payload.contains("broadcast_announcement") || payload.contains("group_sos_alert")) {
+                            String author = "Groupe";
+                            String text = payload;
+                            String role = "Randonneur";
+                            String type = "announcement";
+
+                            try {
+                                JSONObject obj = new JSONObject(payload);
+                                if (obj.has("author")) author = obj.getString("author");
+                                if (obj.has("text")) text = obj.getString("text");
+                                if (obj.has("role")) role = obj.getString("role");
+                                if (obj.has("type")) type = obj.getString("type");
+                            } catch (Exception parseEx) {}
+
+                            String title = "📢 Message de " + author + (role.isEmpty() ? "" : " (" + role + ")");
+                            if ("group_sos_alert".equals(type)) {
+                                title = "🚨 ALERTE SOS GROUPE • " + author;
+                            }
+                            showNativeNotification(getApplicationContext(), title, text, type, author);
+                        }
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                }
+            }
+
+            @Override
+            public void deliveryComplete(IMqttDeliveryToken token) {}
+        };
         networkExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
                     ensureMqttConnected();
-                    if (mqttClient != null) {
-                        mqttClient.setCallback(new MqttCallback() {
-                            @Override
-                            public void connectionLost(Throwable cause) {}
-
-                            @Override
-                            public void messageArrived(String topic, MqttMessage message) throws Exception {
-                                try {
-                                    if (topic != null && (topic.contains("broadcast_announcement") || topic.contains("/events"))) {
-                                        String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
-                                        if (payload.contains("broadcast_announcement") || payload.contains("group_sos_alert")) {
-                                            String author = "Groupe";
-                                            String text = payload;
-                                            String role = "Randonneur";
-                                            String type = "announcement";
-                                            
-                                            try {
-                                                JSONObject obj = new JSONObject(payload);
-                                                if (obj.has("author")) author = obj.getString("author");
-                                                if (obj.has("text")) text = obj.getString("text");
-                                                if (obj.has("role")) role = obj.getString("role");
-                                                if (obj.has("type")) type = obj.getString("type");
-                                            } catch (Exception parseEx) {}
-                                            
-                                            String title = "📢 Message de " + author + (role.isEmpty() ? "" : " (" + role + ")");
-                                            if ("group_sos_alert".equals(type)) {
-                                                title = "🚨 ALERTE SOS GROUPE • " + author;
-                                            }
-                                            showNativeNotification(getApplicationContext(), title, text, type, author);
-                                        }
-                                    }
-                                } catch (Exception ex) {
-                                    ex.printStackTrace();
-                                }
-                            }
-
-                            @Override
-                            public void deliveryComplete(IMqttDeliveryToken token) {}
-                        });
+                    if (mqttClient != null && nativeMqttCallback != null) {
+                        mqttClient.setCallback(nativeMqttCallback);
                     }
                 } catch (Exception e) {
                     // MQTT optionnel pour bridge

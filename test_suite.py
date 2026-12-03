@@ -632,12 +632,21 @@ run_test("Partage MQTT Traces : Aucun envoi sync_tracks avec state.tracks brut (
 run_test("Profil Altimétrique Anti-Saut : normalizeTrackMetrics, refreshElevationUserMarker, animation false et update('none')", lambda: 'function normalizeTrackMetrics' in js_text and 'function refreshElevationUserMarker' in js_text and 'animation: false' in js_text and "state.chartInstance.update('none')" in js_text)
 run_test("Partage MQTT Salon : sanitizeRoomCode, publishSyncTracks et mqttConnectedRoom définis + #save-room-btn relié à joinRoomDirectly", lambda: 'function sanitizeRoomCode' in js_text and 'function publishSyncTracks' in js_text and 'let mqttConnectedRoom' in js_text and 'joinRoomDirectly(sanitized' in js_text)
 run_test("Partage MQTT Salon : Aucun doublon request_presence ni blocage sync_tracks sur même prénom dans user_joined", lambda: js_text.count("data.type === 'request_presence'") == 1 and 'function isSameNameCloneUser' in js_text)
-run_test("Cache Service Worker v146 cohérent (index.html, sw.js, app.js)", lambda: 'v=146' in html_text and 'rando-tracker-v146' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v146' in js_text)
+run_test("Cache Service Worker v147 cohérent (index.html, sw.js, app.js)", lambda: 'v=147' in html_text and 'rando-tracker-v147' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v147' in js_text)
 run_test("Enregistreur Natif & Précision <= 45m : syncNativeRecordedPoints, recomputeRecordedTrackMetrics et MAX_RECORDING_ACCURACY_METERS", lambda: 'MAX_RECORDING_ACCURACY_METERS = 45' in js_text and 'function syncNativeRecordedPoints' in js_text and 'function recomputeRecordedTrackMetrics' in js_text and 'function syncNativeRecordingState' in js_text)
 run_test("Manifeste Version Google Play : playstore_version.json valide et non mis en cache par SW", lambda: os.path.exists(os.path.join(PROJECT_DIR, 'playstore_version.json')) and 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '.apk' not in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'playstore_version.json' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read())
 run_test("Mise à jour Google Play : checkPlayStoreUpdateAvailable et getNativeAppVersionCode définies", lambda: 'function getNativeAppVersionCode' in js_text and 'async function checkPlayStoreUpdateAvailable' in js_text)
 run_test("Mode Invité QR Code Lecture Seule : Bandeau, setUserOrganizerRole et gardes traces GPX", lambda: bool(soup.find(id='tracks-modal-guest-banner')) and bool(soup.find(id='btn-broadcast-tracks')) and bool(soup.find(id='btn-request-tracks')) and bool(soup.find(id='btn-drawer-new-hike')) and 'function setUserOrganizerRole' in js_text)
 run_test("Alerte Suricate Position Actuelle : Boutons IHM et fonctions reportSuricateAtPosition / FromWaypointModal", lambda: bool(soup.find(id='btn-wpt-suricate-alert')) and bool(soup.find(id='btn-wpt-suricate-group')) and 'btn-suricate-my-pos' in js_text and 'function reportSuricateAtPosition' in js_text and 'https://sentinelles.sportsdenature.fr/' in js_text)
+run_test("GPS Invité Anti-Gel JS : gpsHighAccUpgradeTimer, gpsRetryTimer, onNativePermissionsGranted, mergeIncomingUser et resyncRealtimeOnResume", lambda: 'let gpsHighAccUpgradeTimer' in js_text and 'let gpsRetryTimer' in js_text and 'window.onNativePermissionsGranted =' in js_text and 'function mergeIncomingUser' in js_text and 'window.resyncRealtimeOnResume = resyncRealtimeOnResume' in js_text)
+_gps_err_start = js_text.find('const onPositionError = (err) => {')
+_gps_err_end = js_text.find('navigator.geolocation.getCurrentPosition(', _gps_err_start)
+_gps_err_body = js_text[_gps_err_start:_gps_err_end] if (_gps_err_start != -1 and _gps_err_end != -1) else ''
+run_test("GPS Invité Anti-Gel JS : Aucun stopGpsWatch sur TIMEOUT (code 3) ou POSITION_UNAVAILABLE (code 2)", lambda: bool(_gps_err_body) and 'if (err.code === 1)' in _gps_err_body and 'if (err.code === 3)' in _gps_err_body and 'if (err.code === 2)' in _gps_err_body and _gps_err_body.count('stopGpsWatch') == 1)
+run_test("Guidage Mode Poche Invité QR : Bandeau #qr-guest-pocket-banner et astuce #invite-pocket-tip dans index.html", lambda: bool(soup.find(id='qr-guest-pocket-banner')) and bool(soup.find(id='btn-qr-banner-activate')) and bool(soup.find(id='invite-pocket-tip')) and 'function updateQrGuestPocketBanner' in js_text)
+_service_java_txt = open(os.path.join(PROJECT_DIR, 'android-project', 'app', 'src', 'main', 'java', 'fr', 'jldaussy', 'randotracker', 'RandoGpsForegroundService.java'), 'r', encoding='utf-8').read()
+_activity_java_txt = open(os.path.join(PROJECT_DIR, 'android-project', 'app', 'src', 'main', 'java', 'fr', 'jldaussy', 'randotracker', 'RandoMainActivity.java'), 'r', encoding='utf-8').read()
+run_test("Service Natif Android Anti-Gel : sanitizeRoomCodeNative, lastGpsFixTime, MQTT_BROKERS et startGpsService sur permissions", lambda: 'sanitizeRoomCodeNative' in _service_java_txt and 'lastGpsFixTime' in _service_java_txt and 'MQTT_BROKERS' in _service_java_txt and 'startGpsService();' in _activity_java_txt[_activity_java_txt.find('onRequestPermissionsResult'):_activity_java_txt.find('onActivityResult')])
 
 # ----------------------------------------------------------------------
 # 6. TESTS DE LIVRAISON SERVEUR HTTP (LOCAL) & STATIQUES
@@ -1583,6 +1592,90 @@ try:
                  delete window._popupHtmlCheck;
                  delete window._wptsBeforeSuricate;
                  delete window._modalHasBtns;
+                 return ok;
+             """))
+
+    # 10g. Correctifs Position Figée Invités QR Code (MQTT, Merge, Resume, Bandeau Mode Poche)
+    test_btn("Anti-Gel Position QR : broadcastMyPosition ne fige pas lastMqttBroadcastTime offline et accélère si déplacement >= 12m",
+             lambda: sim_driver.execute_script("""
+                 window._origMqttClientForPos = (typeof mqttClient !== 'undefined') ? mqttClient : null;
+                 window._posPublishes = [];
+                 mqttClient = {
+                     connected: false,
+                     disconnected: false,
+                     publish: (t, msg, opts) => { window._posPublishes.push(JSON.parse(msg)); }
+                 };
+                 lastMqttBroadcastTime = 1000;
+                 gpsLastBroadcastPos = { lat: 43.12000, lon: 5.78000 };
+                 window.state.myUser.lat = 43.12000;
+                 window.state.myUser.lon = 5.78000;
+                 window.state.myUser.isAutoPaused = true;
+                 window.state.lastGpsTimestamp = Date.now();
+                 window.broadcastMyPosition(true);
+                 window._timeAfterOffline = lastMqttBroadcastTime;
+                 // Simuler connexion MQTT puis déplacement >= 12m malgré isAutoPaused
+                 mqttClient.connected = true;
+                 lastMqttBroadcastTime = Date.now() - 6000;
+                 window.state.myUser.lat = 43.12020; // ~22m nord
+                 window.broadcastMyPosition(false);
+             """),
+             lambda: sim_driver.execute_script("""
+                 const ok = (window._timeAfterOffline === 1000 &&
+                             window._posPublishes.length === 1 &&
+                             gpsLastBroadcastPos &&
+                             Math.abs(gpsLastBroadcastPos.lat - 43.12020) < 0.00001);
+                 mqttClient = window._origMqttClientForPos;
+                 delete window._origMqttClientForPos;
+                 delete window._posPublishes;
+                 delete window._timeAfterOffline;
+                 window.state.myUser.isAutoPaused = false;
+                 return ok;
+             """))
+
+    test_btn("Anti-Gel Position QR : handleIncomingMessage préserve lat/lon existants + bandeau Mode Poche Web",
+             lambda: sim_driver.execute_script("""
+                 window.handleIncomingMessage({
+                     type: 'update_position',
+                     senderId: 'u_qr_guest_test',
+                     room: window.state.roomCode,
+                     user: { id: 'u_qr_guest_test', name: 'Invité QR', lat: 43.13000, lon: 5.79000, ele: 250, lastSeen: Date.now() - 120000 }
+                 });
+                 window.handleIncomingMessage({
+                     type: 'user_joined',
+                     senderId: 'u_qr_guest_test',
+                     room: window.state.roomCode,
+                     user: { id: 'u_qr_guest_test', name: 'Invité QR', lat: null, lon: null }
+                 });
+                 const merged = window.state.otherUsers.get('u_qr_guest_test');
+                 window._mergedPreservedCoords = Boolean(merged && merged.lat === 43.13000 && merged.lon === 5.79000);
+                 // Tester bandeau Mode Poche Web pour invité QR
+                 window._origIsNativeForBanner = window.IS_NATIVE_ANDROID_APP;
+                 window._origBridgeForBanner = window.AndroidBridge;
+                 window.IS_NATIVE_ANDROID_APP = false;
+                 delete window.AndroidBridge;
+                 sessionStorage.removeItem('rando_qr_pocket_banner_dismissed');
+                 window.setUserOrganizerRole(false, window.state.roomCode);
+                 window.updateQrGuestPocketBanner();
+                 const banner = document.getElementById('qr-guest-pocket-banner');
+                 window._guestBannerVisible = Boolean(banner && !banner.classList.contains('hidden'));
+                 window.setUserOrganizerRole(true);
+                 window.updateQrGuestPocketBanner();
+                 window._orgBannerHidden = Boolean(banner && banner.classList.contains('hidden'));
+             """),
+             lambda: sim_driver.execute_script("""
+                 const ok = window._mergedPreservedCoords === true &&
+                            window._guestBannerVisible === true &&
+                            window._orgBannerHidden === true &&
+                            typeof window.onNativePermissionsGranted === 'function';
+                 window.state.otherUsers.delete('u_qr_guest_test');
+                 if (typeof removeUserMarker === 'function') removeUserMarker('u_qr_guest_test');
+                 window.IS_NATIVE_ANDROID_APP = window._origIsNativeForBanner;
+                 if (window._origBridgeForBanner !== undefined) window.AndroidBridge = window._origBridgeForBanner;
+                 delete window._origIsNativeForBanner;
+                 delete window._origBridgeForBanner;
+                 delete window._mergedPreservedCoords;
+                 delete window._guestBannerVisible;
+                 delete window._orgBannerHidden;
                  return ok;
              """))
 
