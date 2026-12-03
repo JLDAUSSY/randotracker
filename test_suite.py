@@ -74,7 +74,7 @@ run_test("Bouton layer header avec handler onclick=openLayerModal()", lambda: so
 run_test("Header epure sans bouton inviter redondant pour visibilite max du titre", lambda: soup.find(id='header-invite-btn') is None)
 run_test("Presence du bouton profil dans le header", lambda: soup.find(id='open-profile-btn') is not None)
 run_test("Bouton profil header avec handler onclick=openProfileModal()", lambda: soup.find(id='open-profile-btn') and 'openProfileModal()' in str(soup.find(id='open-profile-btn')))
-run_test("Version v1.4.26 affichee dans le header (#header-app-version)", lambda: soup.find(id='header-app-version') and 'v1.4.26' in soup.find(id='header-app-version').text)
+run_test("Version v1.4.27 affichee dans le header (#header-app-version)", lambda: soup.find(id='header-app-version') and 'v1.4.27' in soup.find(id='header-app-version').text)
 run_test("Presence de la barre de recherche de ville (#city-search-container)", lambda: soup.find(id='city-search-container') is not None)
 run_test("Presence du bouton de geolocalisation 🛰️ dans la recherche (#btn-city-geoloc)", lambda: soup.find(id='btn-city-geoloc') is not None)
 run_test("Presence du champ input de recherche de ville (#city-search-input)", lambda: soup.find(id='city-search-input') is not None)
@@ -388,8 +388,8 @@ if os.path.exists(manifest_path):
 if os.path.exists(gradle_path):
     with open(gradle_path, 'r', encoding='utf-8') as f:
         gradle_content = f.read()
-    run_test("Android Gradle : VersionCode 65 configuré", lambda: 'versionCode = 65' in gradle_content)
-    run_test("Android Gradle : VersionName 1.4.26 configuré", lambda: 'versionName = "1.4.26"' in gradle_content)
+    run_test("Android Gradle : VersionCode 66 configuré", lambda: 'versionCode = 66' in gradle_content)
+    run_test("Android Gradle : VersionName 1.4.27 configuré", lambda: 'versionName = "1.4.27"' in gradle_content)
     run_test("Android Gradle : TargetSdk 36 (Android 16 Play Store)", lambda: 'targetSdk = 36' in gradle_content)
     run_test("Android Gradle : CompileSdk 36", lambda: 'compileSdk = 36' in gradle_content)
 
@@ -401,7 +401,7 @@ if os.path.exists(main_activity_path):
     run_test("MainActivity : WebChromeClient avec auto-grant Geolocation et Caméra QR", lambda: 'onGeolocationPermissionsShowPrompt' in main_act_content and 'onPermissionRequest' in main_act_content)
     run_test("MainActivity : WebViewClient isolant l'app et déléguant tel/sms/mailto aux Intents", lambda: 'handleUrlNavigation' in main_act_content and 'tel:' in main_act_content)
     run_test("MainActivity : Demande de permission CAMERA", lambda: 'Manifest.permission.CAMERA' in main_act_content)
-    run_test("MainActivity : Version 1.4.26 (65) dans le bridge natif", lambda: '1.4.26 (65)' in main_act_content)
+    run_test("MainActivity : Version 1.4.27 (66) dans le bridge natif et getVersionCode()", lambda: '1.4.27 (66)' in main_act_content and 'public int getVersionCode()' in main_act_content and 'return 66;' in main_act_content)
     run_test("Sécurité Play Store : WebView SSL Error Handler sécurisé (handler.cancel)", lambda: 'handler.cancel()' in main_act_content and 'handler.proceed()' not in main_act_content)
     run_test("MainActivity : Support natif onShowFileChooser (sélection fichier GPX)", lambda: 'onShowFileChooser' in main_act_content)
     run_test("MainActivity : Support natif onActivityResult (réception URI GPX)", lambda: 'onActivityResult' in main_act_content and 'FILE_CHOOSER_REQ_CODE' in main_act_content)
@@ -411,7 +411,8 @@ if os.path.exists(main_activity_path):
     run_test("MainActivity : Routage dynamique de salon via Intent", lambda: 'window.joinRoomDirectly' in main_act_content)
     run_test("MainActivity : Gestionnaire BackPress délégué à JS (Anti-régression Pixel)", lambda: 'handleNativeBackPress' in main_act_content)
     run_test("MainActivity : Support multi-fenêtres et fenêtres automatiques actifs", lambda: 'settings.setSupportMultipleWindows(true)' in main_act_content and 'settings.setJavaScriptCanOpenWindowsAutomatically(true)' in main_act_content)
-    run_test("MainActivity : Méthodes de détection et requête batterie non restreinte dans AndroidBridge", lambda: 'isBatteryOptimizationIgnored' in main_act_content and 'requestDisableBatteryOptimization' in main_act_content and 'openBatterySettings' in main_act_content)
+    run_test("MainActivity : Méthodes de détection et requête batterie non restreinte dans AndroidBridge", lambda: 'isBatteryOptimizationIgnored' in main_act_content and 'requestDisableBatteryOptimization' in main_act_content and 'openBatterySettings' in main_act_content and 'FLAG_ACTIVITY_CLEAR_TASK' in main_act_content and 'FLAG_ACTIVITY_NO_HISTORY' in main_act_content)
+    run_test("MainActivity : Pont enregistrement natif arrière-plan (setNativeRecordingState, getNativeRecordedPoints, clearNativeRecordedPoints)", lambda: 'setNativeRecordingState(' in main_act_content and 'getNativeRecordedPoints()' in main_act_content and 'clearNativeRecordedPoints()' in main_act_content and 'syncNativeRecordedPoints' in main_act_content)
     run_test("MainActivity : Écouteur DownloadListener natif configuré", lambda: 'setDownloadListener' in main_act_content)
     run_test("MainActivity : onCreateWindow dans WebChromeClient avec fallback Intent", lambda: 'onCreateWindow' in main_act_content)
     run_test("MainActivity : Redirection des documents PDF/APK vers Intent externe", lambda: '.pdf' in main_act_content and '.apk' in main_act_content)
@@ -425,6 +426,7 @@ if os.path.exists(service_path):
     run_test("Foreground Service : Action ACTION_STOP_SERVICE avec bouton notification", lambda: 'ACTION_STOP_SERVICE' in service_content)
     run_test("Foreground Service : Méthode showNativeNotification avec réveil écran et son", lambda: 'public static void showNativeNotification' in service_content and 'setContentIntent' in service_content)
     run_test("Foreground Service : Écouteur MQTT messageArrived gérant broadcast_announcement", lambda: 'broadcast_announcement' in service_content and 'messageArrived' in service_content)
+    run_test("Foreground Service : Tampon GPX arrière-plan et filtre précision <= 45m", lambda: 'MAX_RECORDING_ACCURACY_METERS = 45.0f' in service_content and 'recordNativeLocationPoint' in service_content and 'setNativeRecordingState' in service_content and 'getNativeRecordedPointsJson' in service_content and 'clearNativeRecordedPoints' in service_content)
 
 # Tests Spécifiques Icônes Chat Détourées (Jaune & Rose)
 cat_icon_path = os.path.join(PROJECT_DIR, 'cat_icon.png')
@@ -630,7 +632,12 @@ run_test("Partage MQTT Traces : Aucun envoi sync_tracks avec state.tracks brut (
 run_test("Profil Altimétrique Anti-Saut : normalizeTrackMetrics, refreshElevationUserMarker, animation false et update('none')", lambda: 'function normalizeTrackMetrics' in js_text and 'function refreshElevationUserMarker' in js_text and 'animation: false' in js_text and "state.chartInstance.update('none')" in js_text)
 run_test("Partage MQTT Salon : sanitizeRoomCode, publishSyncTracks et mqttConnectedRoom définis + #save-room-btn relié à joinRoomDirectly", lambda: 'function sanitizeRoomCode' in js_text and 'function publishSyncTracks' in js_text and 'let mqttConnectedRoom' in js_text and 'joinRoomDirectly(sanitized' in js_text)
 run_test("Partage MQTT Salon : Aucun doublon request_presence ni blocage sync_tracks sur même prénom dans user_joined", lambda: js_text.count("data.type === 'request_presence'") == 1 and 'function isSameNameCloneUser' in js_text)
-run_test("Cache Service Worker v145 cohérent (index.html, sw.js, app.js)", lambda: 'v=145' in html_text and 'rando-tracker-v145' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v145' in js_text)
+run_test("Cache Service Worker v146 cohérent (index.html, sw.js, app.js)", lambda: 'v=146' in html_text and 'rando-tracker-v146' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v146' in js_text)
+run_test("Enregistreur Natif & Précision <= 45m : syncNativeRecordedPoints, recomputeRecordedTrackMetrics et MAX_RECORDING_ACCURACY_METERS", lambda: 'MAX_RECORDING_ACCURACY_METERS = 45' in js_text and 'function syncNativeRecordedPoints' in js_text and 'function recomputeRecordedTrackMetrics' in js_text and 'function syncNativeRecordingState' in js_text)
+run_test("Manifeste Version Google Play : playstore_version.json valide et non mis en cache par SW", lambda: os.path.exists(os.path.join(PROJECT_DIR, 'playstore_version.json')) and 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '.apk' not in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'playstore_version.json' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read())
+run_test("Mise à jour Google Play : checkPlayStoreUpdateAvailable et getNativeAppVersionCode définies", lambda: 'function getNativeAppVersionCode' in js_text and 'async function checkPlayStoreUpdateAvailable' in js_text)
+run_test("Mode Invité QR Code Lecture Seule : Bandeau, setUserOrganizerRole et gardes traces GPX", lambda: bool(soup.find(id='tracks-modal-guest-banner')) and bool(soup.find(id='btn-broadcast-tracks')) and bool(soup.find(id='btn-request-tracks')) and bool(soup.find(id='btn-drawer-new-hike')) and 'function setUserOrganizerRole' in js_text)
+run_test("Alerte Suricate Position Actuelle : Boutons IHM et fonctions reportSuricateAtPosition / FromWaypointModal", lambda: bool(soup.find(id='btn-wpt-suricate-alert')) and bool(soup.find(id='btn-wpt-suricate-group')) and 'btn-suricate-my-pos' in js_text and 'function reportSuricateAtPosition' in js_text and 'https://sentinelles.sportsdenature.fr/' in js_text)
 
 # ----------------------------------------------------------------------
 # 6. TESTS DE LIVRAISON SERVEUR HTTP (LOCAL) & STATIQUES
@@ -1419,6 +1426,7 @@ try:
         }
         window.state.roomCode = window._savedRoomBeforeMqttTest || 'RANDO-2026';
         window.state.myUser.name = window._savedNameBeforeMqttTest || 'Jean-Luc';
+        window.setUserOrganizerRole(true);
         window.updateRoomDisplay();
         window.mqtt = window._origMqttObj;
         delete window._origMqttObj;
@@ -1429,6 +1437,154 @@ try:
         delete window._sawSyncOnSameNameJoin;
         delete window._cloneSkipped;
     """)
+
+    # 10f. Enregistreur Natif Arrière-Plan, Mode Invité QR Code, Vérif Google Play & Suricate
+    test_btn("Enregistreur Natif Arrière-Plan : Filtre précision > 45m et fusion tampon AndroidBridge",
+             lambda: sim_driver.execute_script("""
+                 window.resetTrackRecording();
+                 window.addPointToRecordedTrack(43.12000, 5.78000, 100, 1700000000000, 12);
+                 window.addPointToRecordedTrack(43.12500, 5.78500, 140, 1700000010000, 80); // Doit être rejeté (> 45m)
+                 window._countAfterFilter = window.state.recording.points.length;
+
+                 window._origAndroidBridgeForRecTest = window.AndroidBridge;
+                 window._nativeClearedCount = 0;
+                 const bgPoints = [
+                     { lat: 43.12060, lon: 5.78060, ele: 112.5, time: 1700000020000, acc: 10.2 },
+                     { lat: 43.12120, lon: 5.78120, ele: 125.0, time: 1700000040000, acc: 14.0 },
+                     { lat: 43.13000, lon: 5.79000, ele: 200.0, time: 1700000060000, acc: 95.0 } // Doit être ignoré (> 45m)
+                 ];
+                 window.AndroidBridge = {
+                     getVersionCode: () => 66,
+                     getVersionName: () => '1.4.27 (66)',
+                     setNativeRecordingState: () => {},
+                     getNativeRecordedPoints: () => JSON.stringify(bgPoints),
+                     clearNativeRecordedPoints: () => { window._nativeClearedCount++; }
+                 };
+                 window._mergedNativeCount = window.syncNativeRecordedPoints();
+             """),
+             lambda: sim_driver.execute_script("""
+                 const ok = window._countAfterFilter === 1 &&
+                            window._mergedNativeCount === 2 &&
+                            window.state.recording.points.length === 3 &&
+                            window.state.recording.totalDistance > 0.1 &&
+                            window._nativeClearedCount === 1;
+                 window.resetTrackRecording();
+                 window.AndroidBridge = window._origAndroidBridgeForRecTest;
+                 delete window._origAndroidBridgeForRecTest;
+                 delete window._countAfterFilter;
+                 delete window._mergedNativeCount;
+                 delete window._nativeClearedCount;
+                 return ok;
+             """))
+
+    test_btn("Mode Invité QR Code : Lecture seule traces GPX et rétablissement au changement manuel de salon",
+             lambda: sim_driver.execute_script("""
+                 window.setUserOrganizerRole(false, 'SALON_ORGANISATEUR');
+                 window.openTracksModal();
+                 const prevTracks = window.state.tracks.length;
+                 window.addTrackToState({
+                     id: 'forbidden_guest_track',
+                     name: 'Trace Interdite',
+                     totalDistance: 1.0,
+                     eleGain: 10,
+                     visible: true,
+                     points: [{ lat: 43.1, lon: 5.7, ele: 10 }, { lat: 43.11, lon: 5.71, ele: 20 }]
+                 });
+                 window._guestBlockedAdd = (window.state.tracks.length === prevTracks);
+             """),
+             lambda: sim_driver.execute_script("""
+                 const banner = document.getElementById('tracks-modal-guest-banner');
+                 const broadcastBtn = document.getElementById('btn-broadcast-tracks');
+                 const clearBtn = document.getElementById('tracks-modal-clear-btn');
+                 const adminBox = document.getElementById('tracks-modal-admin-actions');
+                 const newHikeBtn = document.getElementById('btn-drawer-new-hike');
+                 const guestStateOk = window.state.isOrganizer === false &&
+                                      window._guestBlockedAdd === true &&
+                                      Boolean(banner && !banner.classList.contains('hidden')) &&
+                                      Boolean(broadcastBtn && broadcastBtn.classList.contains('hidden')) &&
+                                      Boolean(clearBtn && clearBtn.classList.contains('hidden')) &&
+                                      Boolean(adminBox && adminBox.classList.contains('hidden')) &&
+                                      Boolean(newHikeBtn && newHikeBtn.classList.contains('hidden'));
+                 window.closeTracksModal();
+                 window.setUserOrganizerRole(true);
+                 delete window._guestBlockedAdd;
+                 return guestStateOk && window.state.isOrganizer === true && Boolean(broadcastBtn && !broadcastBtn.classList.contains('hidden'));
+             """))
+
+    test_btn("Vérification Version Google Play : Détecte mise à jour vers Play Store sans APK",
+             lambda: sim_driver.execute_script("""
+                 window._origAndroidBridgeForUpd = window.AndroidBridge;
+                 window._updResult = null;
+                 window.AndroidBridge = {
+                     getVersionCode: () => 64,
+                     getVersionName: () => '1.4.25 (64)',
+                     openExternalUrl: (u) => { window._openedPlayUrl = u; }
+                 };
+                 window.checkPlayStoreUpdateAvailable({
+                     forceTest: true,
+                     skipConfirmWait: true,
+                     mockManifest: {
+                         latestVersionCode: 65,
+                         latestVersionName: '1.4.26',
+                         playStoreUrl: 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker',
+                         releaseNotes: 'Test notes'
+                     }
+                 }).then(res => { window._updResult = res; });
+             """),
+             lambda: sim_driver.execute_script("""
+                 const modal = document.getElementById('confirm-modal');
+                 const okBtn = document.getElementById('confirm-modal-ok-btn');
+                 const ok = Boolean(window._updResult && window._updResult.updated === true &&
+                            window._updResult.playStoreUrl === 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker' &&
+                            !window._updResult.playStoreUrl.includes('.apk') &&
+                            modal && !modal.classList.contains('hidden') &&
+                            okBtn && okBtn.textContent.includes('Google Play'));
+                 if (typeof window.closeConfirmModal === 'function') window.closeConfirmModal(false);
+                 window.AndroidBridge = window._origAndroidBridgeForUpd;
+                 delete window._origAndroidBridgeForUpd;
+                 delete window._updResult;
+                 delete window._openedPlayUrl;
+                 return ok;
+             """))
+
+    test_btn("Suricate Position Actuelle : Bouton popup Moi + modale Repère + ouverture & repère groupe",
+             lambda: sim_driver.execute_script("""
+                 window._origWindowOpen = window.open;
+                 window._suricateOpenedUrl = null;
+                 window.open = (url) => { window._suricateOpenedUrl = url; return { closed: false }; };
+                 window.state.myUser.lat = 43.12244;
+                 window.state.myUser.lon = 5.77957;
+                 window.state.myUser.ele = 420;
+                 window.state.myUser.cityName = 'Sanary-sur-Mer';
+                 window._popupHtmlCheck = window.generateUserPopupHtml(window.state.myUser.id);
+                 window._wptsBeforeSuricate = window.state.waypoints.length;
+                 window.openWaypointModal();
+                 window._modalHasBtns = Boolean(document.getElementById('btn-wpt-suricate-alert')) && Boolean(document.getElementById('btn-wpt-suricate-group'));
+                 window.reportSuricateFromWaypointModal(true);
+             """),
+             lambda: sim_driver.execute_script("""
+                 const ok = Boolean(window._popupHtmlCheck && window._popupHtmlCheck.includes('btn-suricate-my-pos')) &&
+                            window._modalHasBtns === true &&
+                            window._suricateOpenedUrl === 'https://sentinelles.sportsdenature.fr/' &&
+                            window.state.waypoints.length === window._wptsBeforeSuricate + 1 &&
+                            window.state.waypoints[window.state.waypoints.length - 1].name === 'Alerte Suricate';
+                 // Nettoyage du repère de test
+                 if (window.state.waypoints.length > window._wptsBeforeSuricate) {
+                     const added = window.state.waypoints.pop();
+                     if (added && window.state.waypointLayers.has(added.id)) {
+                         window.state.map.removeLayer(window.state.waypointLayers.get(added.id));
+                         window.state.waypointLayers.delete(added.id);
+                     }
+                     window.saveWaypointsToStorage();
+                 }
+                 window.open = window._origWindowOpen;
+                 delete window._origWindowOpen;
+                 delete window._suricateOpenedUrl;
+                 delete window._popupHtmlCheck;
+                 delete window._wptsBeforeSuricate;
+                 delete window._modalHasBtns;
+                 return ok;
+             """))
 
     # 11. Audit Logs DevTools
     sim_logs = sim_driver.get_log('browser')

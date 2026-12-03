@@ -1,12 +1,12 @@
-// Service Worker pour RandoTracker PWA - Version 145
-const CACHE_NAME = 'rando-tracker-v145';
+// Service Worker pour RandoTracker PWA - Version 146
+const CACHE_NAME = 'rando-tracker-v146';
 const TILES_CACHE_NAME = 'rando-tiles-v1';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=145',
-  './app.js?v=145',
+  './styles.css?v=146',
+  './app.js?v=146',
   './leaflet.polylineoffset.js?v=119',
   './leaflet-rotate.js?v=119',
   './manifest.json',
@@ -68,7 +68,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  if (url.pathname.startsWith('/ws') || event.request.url.startsWith('ws:') || event.request.url.startsWith('wss:')) {
+  if (url.pathname.startsWith('/ws') || event.request.url.startsWith('ws:') || event.request.url.startsWith('wss:') || url.pathname.endsWith('playstore_version.json')) {
     return;
   }
 

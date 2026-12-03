@@ -131,8 +131,8 @@ android {{
         applicationId = "fr.jldaussy.randotracker"
         minSdk = 24
         targetSdk = 36
-        versionCode = 65
-        versionName = "1.4.26"
+        versionCode = 66
+        versionName = "1.4.27"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         
@@ -301,7 +301,7 @@ public class RandoMainActivity extends AppCompatActivity {
         // Si nouvelle version installée, vider le cache WebView pour forcer le chargement immédiat des nouveaux scripts
         android.content.SharedPreferences prefs = getSharedPreferences("rando_app_prefs", MODE_PRIVATE);
         int lastVersionCode = prefs.getInt("last_version_code", -1);
-        int currentVersionCode = 65;
+        int currentVersionCode = 66;
         if (lastVersionCode != currentVersionCode) {
             webView.clearCache(true);
             prefs.edit().putInt("last_version_code", currentVersionCode).apply();
@@ -721,6 +721,7 @@ public class RandoMainActivity extends AppCompatActivity {
         super.onResume();
         if (webView != null) {
             webView.onResume();
+            webView.evaluateJavascript("if(typeof window.syncNativeRecordedPoints === 'function') window.syncNativeRecordedPoints();", null);
         }
     }
 
@@ -744,7 +745,30 @@ public class RandoMainActivity extends AppCompatActivity {
     public class AndroidBridge {
         @JavascriptInterface
         public String getVersionName() {
-            return "1.4.26 (65)";
+            return "1.4.27 (66)";
+        }
+
+        @JavascriptInterface
+        public int getVersionCode() {
+            return 66;
+        }
+
+        @JavascriptInterface
+        public void setNativeRecordingState(boolean active, boolean paused) {
+            RandoGpsForegroundService.setNativeRecordingState(getApplicationContext(), active, paused);
+            if (active && !paused && hasLocationPermission()) {
+                startGpsService();
+            }
+        }
+
+        @JavascriptInterface
+        public String getNativeRecordedPoints() {
+            return RandoGpsForegroundService.getNativeRecordedPointsJson(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void clearNativeRecordedPoints() {
+            RandoGpsForegroundService.clearNativeRecordedPoints(getApplicationContext());
         }
 
         @JavascriptInterface
@@ -808,7 +832,7 @@ public class RandoMainActivity extends AppCompatActivity {
                         try {
                             Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
                             intent.setData(Uri.parse("package:" + getPackageName()));
-                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY);
                             startActivity(intent);
                             return;
                         } catch (Exception e1) {
@@ -824,14 +848,27 @@ public class RandoMainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void openBatterySettings() {
-            try {
-                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                intent.setData(Uri.parse("package:" + getPackageName()));
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
-            } catch (Exception e) {
-                Log.e(TAG, "Erreur ouverture paramètres app", e);
-            }
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Toast.makeText(getApplicationContext(), "Ouvrez « Utilisation de la batterie de l'application » → « Non restreinte »", Toast.LENGTH_LONG).show();
+                        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                        intent.setData(Uri.parse("package:" + getPackageName()));
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY);
+                        startActivity(intent);
+                    } catch (Exception e) {
+                        Log.w(TAG, "Fallback vers paramètres généraux d'optimisation batterie", e);
+                        try {
+                            Intent fallbackIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                            fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY);
+                            startActivity(fallbackIntent);
+                        } catch (Exception ex) {
+                            Log.e(TAG, "Erreur ouverture paramètres batterie", ex);
+                        }
+                    }
+                }
+            });
         }
 
         @JavascriptInterface
@@ -999,6 +1036,11 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1008,6 +1050,7 @@ import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class RandoGpsForegroundService extends Service {
@@ -1016,6 +1059,9 @@ public class RandoGpsForegroundService extends Service {
     public static final int NOTIFICATION_ID = 2026;
     public static final String PREFS_NAME = "randotracker_config";
     public static final String ACTION_STOP_SERVICE = "fr.jldaussy.randotracker.ACTION_STOP_SERVICE";
+    public static final float MAX_RECORDING_ACCURACY_METERS = 45.0f;
+    private static final String RECORD_FILE_NAME = "native_recorded_points.jsonl";
+    private static final Object RECORD_LOCK = new Object();
     
     private static volatile String activeRoom = "RANDO-2026";
     private static volatile String activeUserId = "";
@@ -1024,6 +1070,11 @@ public class RandoGpsForegroundService extends Service {
     private static volatile String activeUserColor = "#059669";
     private static volatile String activeUserIcon = "🥾";
     private static volatile boolean activeIsSos = false;
+    private static volatile boolean nativeRecordingActive = false;
+    private static volatile boolean nativeRecordingPaused = false;
+    private static volatile double lastRecLat = Double.NaN;
+    private static volatile double lastRecLon = Double.NaN;
+    private static volatile long lastRecTime = 0L;
 
     public static final long MAX_TRACKING_DURATION_MS = 8 * 3600 * 1000L; // Arrêt forcé garanti après 8 heures
     private long trackingStartTime = 0L;
@@ -1102,8 +1153,131 @@ public class RandoGpsForegroundService extends Service {
             activeUserColor = prefs.getString("color", "#059669");
             activeUserIcon = prefs.getString("icon", "🥾");
             activeIsSos = prefs.getBoolean("isSos", false);
+            nativeRecordingActive = prefs.getBoolean("recActive", false);
+            nativeRecordingPaused = prefs.getBoolean("recPaused", false);
         } catch (Exception e) {
             e.printStackTrace();
+        }
+    }
+
+    public static void setNativeRecordingState(Context context, boolean active, boolean paused) {
+        nativeRecordingActive = active;
+        nativeRecordingPaused = paused;
+        if (!active) {
+            lastRecLat = Double.NaN;
+            lastRecLon = Double.NaN;
+            lastRecTime = 0L;
+        }
+        if (context != null) {
+            try {
+                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                prefs.edit()
+                    .putBoolean("recActive", active)
+                    .putBoolean("recPaused", paused)
+                    .apply();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+    }
+
+    public static void clearNativeRecordedPoints(Context context) {
+        synchronized (RECORD_LOCK) {
+            lastRecLat = Double.NaN;
+            lastRecLon = Double.NaN;
+            lastRecTime = 0L;
+            if (context != null) {
+                try {
+                    File file = new File(context.getFilesDir(), RECORD_FILE_NAME);
+                    if (file.exists()) {
+                        file.delete();
+                    }
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+        }
+    }
+
+    public static String getNativeRecordedPointsJson(Context context) {
+        synchronized (RECORD_LOCK) {
+            JSONArray arr = new JSONArray();
+            if (context == null) return "[]";
+            File file = new File(context.getFilesDir(), RECORD_FILE_NAME);
+            if (!file.exists()) return "[]";
+            BufferedReader reader = null;
+            try {
+                reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8));
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty()) continue;
+                    try {
+                        arr.put(new JSONObject(trimmed));
+                        if (arr.length() >= 25000) break;
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            } finally {
+                if (reader != null) {
+                    try { reader.close(); } catch (Exception ignored) {}
+                }
+            }
+            return arr.toString();
+        }
+    }
+
+    private void recordNativeLocationPoint(Location loc) {
+        if (!nativeRecordingActive || nativeRecordingPaused || loc == null) return;
+        if (!loc.hasAccuracy() || loc.getAccuracy() <= 0f || loc.getAccuracy() > MAX_RECORDING_ACCURACY_METERS) {
+            return;
+        }
+        if (LocationManager.NETWORK_PROVIDER.equals(loc.getProvider()) && loc.getAccuracy() > 25.0f) {
+            return;
+        }
+        double lat = loc.getLatitude();
+        double lon = loc.getLongitude();
+        if (Double.isNaN(lat) || Double.isNaN(lon) || (lat == 0.0 && lon == 0.0)) return;
+
+        long now = loc.getTime() > 0L ? loc.getTime() : System.currentTimeMillis();
+        synchronized (RECORD_LOCK) {
+            if (!Double.isNaN(lastRecLat) && !Double.isNaN(lastRecLon)) {
+                float[] res = new float[1];
+                Location.distanceBetween(lastRecLat, lastRecLon, lat, lon, res);
+                float distM = res[0];
+                if (distM < 5.0f) {
+                    return;
+                }
+                double dtSec = (now - lastRecTime) / 1000.0;
+                if (lastRecTime > 0L && dtSec > 0.0 && dtSec < 60.0 && (distM / dtSec) > 35.0) {
+                    return;
+                }
+            }
+
+            try {
+                JSONObject ptObj = new JSONObject();
+                ptObj.put("lat", lat);
+                ptObj.put("lon", lon);
+                if (loc.hasAltitude()) {
+                    ptObj.put("ele", Math.round(loc.getAltitude() * 10.0) / 10.0);
+                } else {
+                    ptObj.put("ele", JSONObject.NULL);
+                }
+                ptObj.put("time", now);
+                ptObj.put("acc", Math.round(loc.getAccuracy() * 10.0) / 10.0);
+
+                File file = new File(getApplicationContext().getFilesDir(), RECORD_FILE_NAME);
+                try (FileOutputStream fos = new FileOutputStream(file, true)) {
+                    fos.write((ptObj.toString() + "\\n").getBytes(StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+                lastRecLat = lat;
+                lastRecLon = lon;
+                lastRecTime = now;
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
         }
     }
 
@@ -1258,6 +1432,7 @@ public class RandoGpsForegroundService extends Service {
                     networkExecutor.execute(new Runnable() {
                         @Override
                         public void run() {
+                            recordNativeLocationPoint(location);
                             broadcastNativeLocation(location);
                         }
                     });
@@ -1289,6 +1464,9 @@ public class RandoGpsForegroundService extends Service {
 
     private void broadcastNativeLocation(Location loc) {
         if (loc == null) return;
+        if (LocationManager.NETWORK_PROVIDER.equals(loc.getProvider()) && loc.hasAccuracy() && loc.getAccuracy() > 150.0f) {
+            return;
+        }
         String room = (activeRoom != null && !activeRoom.trim().isEmpty()) ? activeRoom.trim() : "RANDO-2026";
         String userId = (activeUserId != null && !activeUserId.trim().isEmpty()) ? activeUserId.trim() : "user_droid";
         String userName = (activeUserName != null && !activeUserName.trim().isEmpty()) ? activeUserName.trim() : "Randonneur";

@@ -77,7 +77,7 @@ public class RandoMainActivity extends AppCompatActivity {
         // Si nouvelle version installée, vider le cache WebView pour forcer le chargement immédiat des nouveaux scripts
         android.content.SharedPreferences prefs = getSharedPreferences("rando_app_prefs", MODE_PRIVATE);
         int lastVersionCode = prefs.getInt("last_version_code", -1);
-        int currentVersionCode = 65;
+        int currentVersionCode = 66;
         if (lastVersionCode != currentVersionCode) {
             webView.clearCache(true);
             prefs.edit().putInt("last_version_code", currentVersionCode).apply();
@@ -497,6 +497,7 @@ public class RandoMainActivity extends AppCompatActivity {
         super.onResume();
         if (webView != null) {
             webView.onResume();
+            webView.evaluateJavascript("if(typeof window.syncNativeRecordedPoints === 'function') window.syncNativeRecordedPoints();", null);
         }
     }
 
@@ -520,7 +521,30 @@ public class RandoMainActivity extends AppCompatActivity {
     public class AndroidBridge {
         @JavascriptInterface
         public String getVersionName() {
-            return "1.4.26 (65)";
+            return "1.4.27 (66)";
+        }
+
+        @JavascriptInterface
+        public int getVersionCode() {
+            return 66;
+        }
+
+        @JavascriptInterface
+        public void setNativeRecordingState(boolean active, boolean paused) {
+            RandoGpsForegroundService.setNativeRecordingState(getApplicationContext(), active, paused);
+            if (active && !paused && hasLocationPermission()) {
+                startGpsService();
+            }
+        }
+
+        @JavascriptInterface
+        public String getNativeRecordedPoints() {
+            return RandoGpsForegroundService.getNativeRecordedPointsJson(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void clearNativeRecordedPoints() {
+            RandoGpsForegroundService.clearNativeRecordedPoints(getApplicationContext());
         }
 
         @JavascriptInterface
@@ -584,7 +608,7 @@ public class RandoMainActivity extends AppCompatActivity {
                         try {
                             Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
                             intent.setData(Uri.parse("package:" + getPackageName()));
-                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY);
                             startActivity(intent);
                             return;
                         } catch (Exception e1) {
@@ -600,14 +624,27 @@ public class RandoMainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void openBatterySettings() {
-            try {
-                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                intent.setData(Uri.parse("package:" + getPackageName()));
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
-            } catch (Exception e) {
-                Log.e(TAG, "Erreur ouverture paramètres app", e);
-            }
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Toast.makeText(getApplicationContext(), "Ouvrez « Utilisation de la batterie de l'application » → « Non restreinte »", Toast.LENGTH_LONG).show();
+                        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                        intent.setData(Uri.parse("package:" + getPackageName()));
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY);
+                        startActivity(intent);
+                    } catch (Exception e) {
+                        Log.w(TAG, "Fallback vers paramètres généraux d'optimisation batterie", e);
+                        try {
+                            Intent fallbackIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                            fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY);
+                            startActivity(fallbackIntent);
+                        } catch (Exception ex) {
+                            Log.e(TAG, "Erreur ouverture paramètres batterie", ex);
+                        }
+                    }
+                }
+            });
         }
 
         @JavascriptInterface

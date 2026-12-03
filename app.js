@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.26 (65) • Cache v145`,
+        `Version : v1.4.27 (66) • Cache v146`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -337,7 +337,8 @@ const state = {
   layers: {},
   tracks: [],
   roomCode: 'RANDO-2026',
-  isOrganizer: true, // true pour l'Organisateur, false pour les Invités
+  isOrganizer: true, // true pour l'Organisateur, false pour les Invités QR code (lecture seule traces)
+  isQrGuest: false,
   myUser: {
     id: getOrCreateUserId(),
     name: 'Randonneur',
@@ -824,6 +825,10 @@ function loadSavedOtherUsersFromStorage() {
 }
 
 function clearHikeSession() {
+  if (!state.isOrganizer) {
+    showToast('🔒 Mode invité QR Code : seul l\'organisateur peut modifier les traces GPX.', 'info');
+    return;
+  }
   if (!confirm('Voulez-vous réinitialiser la randonnée ?\nCela effacera toutes les traces GPX et réinitialisera la liste des participants pour démarrer une nouvelle randonnée.')) return;
 
   // 1. Effacer toutes les traces de la carte et de l'état
@@ -1048,25 +1053,71 @@ function deleteParticipant(userId) {
 }
 
 // ============================================================================
-// GESTION DES RÔLES : MODE ÉGALITAIRE POUR TOUS LES MARCHEURS
+// GESTION DES RÔLES : ORGANISATEUR VS INVITÉ QR CODE (LECTURE SEULE TRACES)
 // ============================================================================
-function initUserRole() {
-  // Tous les participants sont égaux avec l'application complète installée
-  state.isOrganizer = true;
-  localStorage.setItem('rando_is_organizer', 'true');
+function setUserOrganizerRole(isOrganizer, guestRoom = null) {
+  state.isOrganizer = Boolean(isOrganizer);
+  state.isQrGuest = !state.isOrganizer;
+  try {
+    localStorage.setItem('rando_is_organizer', state.isOrganizer ? 'true' : 'false');
+    if (state.isQrGuest && guestRoom) {
+      localStorage.setItem('rando_guest_room_code', sanitizeRoomCode(guestRoom));
+    } else if (state.isOrganizer) {
+      localStorage.removeItem('rando_guest_room_code');
+    }
+  } catch (e) {}
   applyRoleUI();
+}
+window.setUserOrganizerRole = setUserOrganizerRole;
+
+function initUserRole() {
+  try {
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomParam = urlParams.get('room') || (window.location.hash && window.location.hash.includes('room=') ? window.location.hash.replace(/^#room=/, '').replace(/^#/, '') : null);
+    if (roomParam) {
+      const cleanParamRoom = sanitizeRoomCode(decodeURIComponent(roomParam));
+      if (cleanParamRoom) {
+        setUserOrganizerRole(false, cleanParamRoom);
+        return;
+      }
+    }
+    const savedGuestRoom = sanitizeRoomCode(localStorage.getItem('rando_guest_room_code') || '');
+    const currentSavedRoom = sanitizeRoomCode(localStorage.getItem('rando_room_code') || state.roomCode || '');
+    if (savedGuestRoom && currentSavedRoom && savedGuestRoom === currentSavedRoom && localStorage.getItem('rando_is_organizer') === 'false') {
+      setUserOrganizerRole(false, savedGuestRoom);
+      return;
+    }
+  } catch (e) {}
+  setUserOrganizerRole(true);
 }
 
 function applyRoleUI() {
+  const isOrg = Boolean(state.isOrganizer);
   const headerInvite = document.getElementById('header-invite-btn');
   const drawerAdminActions = document.getElementById('drawer-admin-actions');
   const navBtnGpx = document.getElementById('nav-btn-gpx');
   const navBtnEle = document.getElementById('nav-btn-ele');
+  const newHikeBtn = document.getElementById('btn-drawer-new-hike');
+  const broadcastBtn = document.getElementById('btn-broadcast-tracks');
+  const requestBtn = document.getElementById('btn-request-tracks');
+  const guestBanner = document.getElementById('tracks-modal-guest-banner');
 
   if (headerInvite) headerInvite.classList.remove('hidden');
   if (drawerAdminActions) drawerAdminActions.classList.remove('hidden');
   if (navBtnGpx) navBtnGpx.classList.remove('hidden');
   if (navBtnEle) navBtnEle.classList.add('hidden');
+  if (newHikeBtn) {
+    newHikeBtn.classList.toggle('hidden', !isOrg);
+  }
+  if (broadcastBtn) {
+    broadcastBtn.classList.toggle('hidden', !isOrg);
+  }
+  if (requestBtn) {
+    requestBtn.classList.toggle('col-span-2', !isOrg);
+  }
+  if (guestBanner) {
+    guestBanner.classList.toggle('hidden', isOrg);
+  }
 
   // Mettre à jour les marqueurs sur la carte et la liste
   state.otherUsers.forEach(u => createOrUpdateUserMarker(u));
@@ -3470,7 +3521,11 @@ function parseGpxContent(xmlText, fileName) {
 // ============================================================================
 // GESTION DES JUSQU'À 5 TRACES GPX
 // ============================================================================
-function addTrackToState(track) {
+function addTrackToState(track, options = {}) {
+  if (!state.isOrganizer && !(options && options.fromRoomSync)) {
+    showToast('🔒 Mode invité QR Code : seul l\'organisateur peut modifier les traces GPX.', 'info');
+    return false;
+  }
   if (state.tracks.length >= MAX_TRACKS) {
     alert(`Limite de ${MAX_TRACKS} traces atteinte. Supprimez une trace pour en ajouter une autre.`);
     return false;
@@ -3673,6 +3728,11 @@ function readTextFromFile(file) {
 }
 
 async function handleGpxFileInput(inputEl) {
+  if (!state.isOrganizer) {
+    showToast('🔒 Mode invité QR Code : seul l\'organisateur peut modifier les traces GPX.', 'info');
+    if (inputEl) { try { inputEl.value = ''; } catch (e) {} }
+    return;
+  }
   if (!inputEl) return;
   const files = Array.from(inputEl.files || []);
   if (!files.length) return;
@@ -3705,6 +3765,10 @@ async function handleGpxFileInput(inputEl) {
 window.handleGpxFileInput = handleGpxFileInput;
 
 function triggerGpxPicker(e) {
+  if (!state.isOrganizer) {
+    showToast('🔒 Mode invité QR Code : seul l\'organisateur peut modifier les traces GPX.', 'info');
+    return;
+  }
   const input = document.getElementById('gpx-file-input') || document.getElementById('gpx-file-input-empty');
   if (input) {
     try {
@@ -3800,6 +3864,10 @@ function publishSyncTracks(options = {}) {
 window.publishSyncTracks = publishSyncTracks;
 
 function broadcastTracksToRoom() {
+  if (!state.isOrganizer) {
+    showToast('🔒 Mode invité QR Code : seul l\'organisateur peut modifier les traces GPX.', 'info');
+    return;
+  }
   if ((!state.tracks || state.tracks.length === 0) && (!state.waypoints || state.waypoints.length === 0)) {
     showToast("⚠️ Aucun parcours GPX ni repère à diffuser.", "warn");
     return;
@@ -3913,9 +3981,22 @@ function renderTracksModalContent() {
   const countLabel = document.getElementById('tracks-modal-count-label');
   const adminActions = document.getElementById('tracks-modal-admin-actions');
   const clearBtn = document.getElementById('tracks-modal-clear-btn');
+  const guestBanner = document.getElementById('tracks-modal-guest-banner');
+  const broadcastBtn = document.getElementById('btn-broadcast-tracks');
+  const requestBtn = document.getElementById('btn-request-tracks');
 
   if (countLabel) {
     countLabel.textContent = `${state.tracks.length} parcours chargé(s) (max ${MAX_TRACKS})`;
+  }
+
+  if (guestBanner) {
+    guestBanner.classList.toggle('hidden', Boolean(state.isOrganizer));
+  }
+  if (broadcastBtn) {
+    broadcastBtn.classList.toggle('hidden', !state.isOrganizer);
+  }
+  if (requestBtn) {
+    requestBtn.classList.toggle('col-span-2', !state.isOrganizer);
   }
 
   if (adminActions) {
@@ -4027,7 +4108,132 @@ function renderTracksModalContent() {
 // ============================================================================
 // ENREGISTREUR DE TRACE GPS EN DIRECT (TRACK RECORDER & EXPORT GPX 1.1)
 // ============================================================================
+const MAX_RECORDING_ACCURACY_METERS = 45;
 let recorderTimerInterval = null;
+
+function syncNativeRecordingState() {
+  if (window.AndroidBridge && typeof window.AndroidBridge.setNativeRecordingState === 'function') {
+    try {
+      const rec = state.recording || {};
+      window.AndroidBridge.setNativeRecordingState(Boolean(rec.isActive), Boolean(rec.isPaused));
+    } catch (e) {
+      console.warn('[NativeRecorder] Erreur sync état:', e);
+    }
+  }
+}
+
+function recomputeRecordedTrackMetrics(points) {
+  if (!Array.isArray(points) || points.length === 0) {
+    return { points: [], totalDistance: 0, eleGain: 0, eleLoss: 0, lastPoint: null };
+  }
+  const clean = [];
+  let totalDist = 0;
+  let eleGain = 0;
+  let eleLoss = 0;
+
+  for (const pt of points) {
+    if (!pt || typeof pt.lat !== 'number' || typeof pt.lon !== 'number' || isNaN(pt.lat) || isNaN(pt.lon)) continue;
+    const prev = clean.length > 0 ? clean[clean.length - 1] : null;
+    const ptTime = Number(pt.time) || Date.now();
+
+    if (prev) {
+      if (Math.abs(ptTime - prev.time) < 1500) continue;
+      const distKm = calculateDistance(prev.lat, prev.lon, pt.lat, pt.lon);
+      if (distKm < 0.005) continue;
+      const dtHours = (ptTime - prev.time) / 3600000;
+      if (dtHours > 0 && dtHours < (60 / 3600) && (distKm / dtHours) > 120) continue;
+
+      totalDist += distKm;
+      if (typeof pt.ele === 'number' && !isNaN(pt.ele) && typeof prev.ele === 'number' && !isNaN(prev.ele)) {
+        const dEle = pt.ele - prev.ele;
+        if (dEle >= 1.0) eleGain += dEle;
+        else if (dEle <= -1.0) eleLoss += Math.abs(dEle);
+      }
+    }
+
+    clean.push({
+      lat: Number(pt.lat),
+      lon: Number(pt.lon),
+      ele: (typeof pt.ele === 'number' && !isNaN(pt.ele)) ? Math.round(pt.ele * 10) / 10 : null,
+      time: ptTime
+    });
+  }
+
+  return {
+    points: clean,
+    totalDistance: totalDist,
+    eleGain,
+    eleLoss,
+    lastPoint: clean.length > 0 ? clean[clean.length - 1] : null
+  };
+}
+
+function syncNativeRecordedPoints() {
+  if (!window.AndroidBridge || typeof window.AndroidBridge.getNativeRecordedPoints !== 'function') {
+    return 0;
+  }
+  try {
+    const raw = window.AndroidBridge.getNativeRecordedPoints();
+    if (!raw || raw === '[]') return 0;
+    const nativePts = JSON.parse(raw);
+    if (!Array.isArray(nativePts) || nativePts.length === 0) return 0;
+
+    const validNativePts = nativePts.filter(p => {
+      if (!p || typeof p.lat !== 'number' || typeof p.lon !== 'number' || isNaN(p.lat) || isNaN(p.lon)) return false;
+      if (typeof p.acc === 'number' && !isNaN(p.acc) && p.acc > MAX_RECORDING_ACCURACY_METERS) return false;
+      return true;
+    }).map(p => ({
+      lat: Number(p.lat),
+      lon: Number(p.lon),
+      ele: (typeof p.ele === 'number' && !isNaN(p.ele)) ? Math.round(p.ele * 10) / 10 : null,
+      time: Number(p.time) || Date.now()
+    }));
+
+    if (validNativePts.length === 0) {
+      if (typeof window.AndroidBridge.clearNativeRecordedPoints === 'function') {
+        try { window.AndroidBridge.clearNativeRecordedPoints(); } catch (e) {}
+      }
+      return 0;
+    }
+
+    const existing = Array.isArray(state.recording.points) ? state.recording.points : [];
+    const combined = [...existing, ...validNativePts].sort((a, b) => (a.time || 0) - (b.time || 0));
+    const merged = recomputeRecordedTrackMetrics(combined);
+    const addedCount = Math.max(0, merged.points.length - existing.length);
+
+    state.recording.points = merged.points;
+    state.recording.totalDistance = merged.totalDistance;
+    state.recording.eleGain = merged.eleGain;
+    state.recording.eleLoss = merged.eleLoss;
+    state.recording.lastPoint = merged.lastPoint;
+
+    if (state.map && merged.points.length > 0) {
+      const latlngs = merged.points.map(p => [p.lat, p.lon]);
+      if (state.recording.layer) {
+        state.recording.layer.setLatLngs(latlngs);
+      } else {
+        state.recording.layer = L.polyline(latlngs, {
+          color: '#f43f5e',
+          weight: 4,
+          opacity: 0.9,
+          lineJoin: 'round',
+          lineCap: 'round'
+        }).addTo(state.map);
+      }
+    }
+
+    if (typeof window.AndroidBridge.clearNativeRecordedPoints === 'function') {
+      try { window.AndroidBridge.clearNativeRecordedPoints(); } catch (e) {}
+    }
+
+    updateRecorderUI();
+    saveRecordedTrackToStorage();
+    return addedCount;
+  } catch (e) {
+    console.warn('[NativeRecorder] Erreur fusion points natifs:', e);
+    return 0;
+  }
+}
 
 function startRecorderTimer() {
   if (recorderTimerInterval) clearInterval(recorderTimerInterval);
@@ -4066,7 +4272,7 @@ function startTrackRecording() {
 
   // Si on a déjà une position GPS valide, on l'ajoute directement comme premier point
   if (state.myUser && state.myUser.lat !== null && state.myUser.lon !== null && (!state.recording.points || state.recording.points.length === 0)) {
-    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now());
+    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy);
   }
 
   // Repère visuel immédiat 🚩 Départ sur la carte
@@ -4085,6 +4291,7 @@ function startTrackRecording() {
   startRecorderTimer();
   updateRecorderUI();
   saveRecordedTrackToStorage();
+  syncNativeRecordingState();
   showToast('🔴 Enregistrement de trace démarré', 'success');
 }
 
@@ -4095,6 +4302,7 @@ function pauseTrackRecording() {
   stopRecorderTimer();
   updateRecorderUI();
   saveRecordedTrackToStorage();
+  syncNativeRecordingState();
   showToast('⏸️ Enregistrement mis en pause', 'info');
 }
 
@@ -4108,28 +4316,34 @@ function resumeTrackRecording() {
 
   // Ajouter la position courante si disponible
   if (state.myUser && state.myUser.lat !== null && state.myUser.lon !== null) {
-    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now());
+    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy);
   }
 
   startRecorderTimer();
   updateRecorderUI();
   saveRecordedTrackToStorage();
+  syncNativeRecordingState();
   showToast('▶️ Enregistrement repris', 'success');
 }
 
 function stopTrackRecording() {
   if (!state.recording.isActive && !state.recording.isPaused) return;
+  syncNativeRecordedPoints();
   state.recording.isActive = false;
   state.recording.isPaused = false;
   stopRecorderTimer();
   updateRecorderUI();
   saveRecordedTrackToStorage();
+  syncNativeRecordingState();
   showToast('⏹️ Enregistrement arrêté. Trace prête pour l\'export GPX !', 'info');
 }
 
-function addPointToRecordedTrack(lat, lon, ele, timestamp) {
+function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null) {
   if (lat === null || lon === null || isNaN(lat) || isNaN(lon)) return;
   if (!state.recording) return;
+  if (typeof accuracy === 'number' && !isNaN(accuracy) && accuracy > MAX_RECORDING_ACCURACY_METERS) {
+    return;
+  }
 
   const now = timestamp || Date.now();
   const last = state.recording.lastPoint;
@@ -4138,6 +4352,11 @@ function addPointToRecordedTrack(lat, lon, ele, timestamp) {
     const distKm = calculateDistance(last.lat, last.lon, lat, lon);
     // Filtrage anti-bruit : ignorer les micros-déplacements < 5m
     if (distKm < 0.005) {
+      return;
+    }
+    // Filtrage anti-saut GPS aberrants (> 120 km/h)
+    const dtHours = (now - (last.time || now)) / 3600000;
+    if (dtHours > 0 && dtHours < (60 / 3600) && (distKm / dtHours) > 120) {
       return;
     }
 
@@ -4341,6 +4560,7 @@ function escapeXml(str) {
 }
 
 async function exportRecordedGpx() {
+  syncNativeRecordedPoints();
   const points = (state.recording && Array.isArray(state.recording.points)) ? state.recording.points : [];
   const waypoints = Array.isArray(state.waypoints) ? state.waypoints : [];
 
@@ -4575,6 +4795,10 @@ function resetTrackRecording() {
   try {
     localStorage.removeItem('rando_recorded_track_v1');
   } catch (e) {}
+  if (window.AndroidBridge && typeof window.AndroidBridge.clearNativeRecordedPoints === 'function') {
+    try { window.AndroidBridge.clearNativeRecordedPoints(); } catch (e) {}
+  }
+  syncNativeRecordingState();
   updateRecorderUI();
   showToast('Trace enregistrée effacée', 'info');
 }
@@ -4636,6 +4860,7 @@ function loadRecordedTrackFromStorage() {
     if (state.recording.isActive && !state.recording.isPaused) {
       startRecorderTimer();
     }
+    syncNativeRecordingState();
     updateRecorderUI();
   } catch (e) {
     console.warn('[Load Recorded Track]', e);
@@ -4676,8 +4901,10 @@ function setTrackColor(trackId, colorHex) {
   // 4. Mettre à jour mon profil si cette trace est assignée
   updateProfileUI();
 
-  // 5. Synchroniser immédiatement avec le groupe MQTT
-  publishSyncTracks();
+  // 5. Synchroniser immédiatement avec le groupe MQTT (organisateur uniquement)
+  if (state.isOrganizer) {
+    publishSyncTracks();
+  }
 
   showToast(`Couleur changée : ${track.color.name} 🎨`, 'success');
 }
@@ -4708,7 +4935,11 @@ function toggleTrackVisibility(trackId) {
   renderQuickTracksBar();
 }
 
-function removeTrack(trackId) {
+function removeTrack(trackId, options = {}) {
+  if (!state.isOrganizer && !(options && options.force)) {
+    showToast('🔒 Mode invité QR Code : seul l\'organisateur peut modifier les traces GPX.', 'info');
+    return;
+  }
   const index = state.tracks.findIndex(t => t.id === trackId);
   if (index === -1) return;
 
@@ -5730,6 +5961,15 @@ function generateUserPopupHtml(userId) {
         <span id="user-popup-lastseen-${user.id}" class="${isZoneBlanche ? 'text-amber-300 font-bold' : 'text-slate-200'}">${new Date(user.lastSeen || now).toLocaleTimeString()} ${isZoneBlanche ? `(il y a ${minSinceSeen} min)` : ''}</span>
       </div>
 
+      ${(isMe && userHasPos) ? `
+        <div class="pt-2 border-t border-slate-700/80">
+          <button type="button" id="btn-suricate-my-pos" onclick="reportSuricateAtMyPosition()" class="w-full py-2.5 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 hover:text-white border border-amber-500/60 font-black text-xs flex items-center justify-center gap-2 transition active:scale-95 shadow-md cursor-pointer" title="Copier mes coordonnées exactes et ouvrir le signalement Suricate">
+            <span>🛡️</span>
+            <span>Signaler sur Suricate (ma position)</span>
+          </button>
+        </div>
+      ` : ''}
+
       ${(!isMe) ? `
         <div class="pt-2 border-t border-slate-700/80">
           <button onclick="deleteParticipant('${user.id}')" class="w-full py-2.5 px-3 rounded-xl bg-red-600/20 hover:bg-red-600/35 text-red-300 hover:text-white border border-red-500/50 hover:border-red-400 font-black text-xs flex items-center justify-center gap-2 transition active:scale-95 shadow-md" title="Supprimer ce marcheur de la session">
@@ -6609,7 +6849,7 @@ function startGpsWatch(useHighAccuracy = true) {
 
     // Enregistrement de trace GPS en direct (si actif et non en pause)
     if (state.recording && state.recording.isActive && !state.recording.isPaused) {
-      addPointToRecordedTrack(lat, lon, state.myUser.ele, now);
+      addPointToRecordedTrack(lat, lon, state.myUser.ele, now, pos.coords.accuracy);
     }
 
     try {
@@ -7660,8 +7900,12 @@ function joinRoomDirectly(newRoomCode, options = {}) {
   clearTrackSyncRetries();
   if (fromInvite) {
     pendingTrackRequestFromInvite = sanitized;
+    setUserOrganizerRole(false, sanitized);
   } else {
     pendingTrackRequestFromInvite = null;
+    if (preserveTracks) {
+      setUserOrganizerRole(true);
+    }
   }
 
   if (isRoomChanged) {
@@ -9999,6 +10243,7 @@ async function requestScreenWakeLock() {
 }
 
 function resyncRealtimeOnResume() {
+  try { syncNativeRecordedPoints(); } catch (e) {}
   if (!mqttClient || !mqttClient.connected) {
     initMqttSync();
     return;
@@ -11844,7 +12089,7 @@ function bootApp() {
       if (window.AndroidBridge && typeof window.AndroidBridge.getVersionName === 'function') {
         vEl.textContent = 'v' + window.AndroidBridge.getVersionName().split(' ')[0];
       } else {
-        vEl.textContent = 'v1.4.26';
+        vEl.textContent = 'v1.4.27';
       }
     }
   } catch(e) {}
@@ -11859,6 +12104,7 @@ function bootApp() {
   try { loadSavedOtherUsersFromStorage(); } catch(e) { console.error('[Init SavedUsers]', e); }
   try { loadWaypointsFromStorage(); } catch(e) { console.error('[Init Waypoints]', e); }
   try { loadRecordedTrackFromStorage(); } catch(e) { console.error('[Init RecordedTrack]', e); }
+  try { syncNativeRecordedPoints(); } catch(e) { console.error('[Init NativeRecordedPoints]', e); }
   try { loadBatteryHistoryFromStorage(); } catch(e) { console.error('[Init BatteryHistory]', e); }
   try { initCompassListener(); } catch(e) { console.error('[Init Compass]', e); }
   try { deduplicateUsersByName(); } catch(e) { console.error('[Init Deduplicate]', e); }
@@ -11921,6 +12167,11 @@ function bootApp() {
   setTimeout(() => {
     try { autoPromptBatteryOptimizationIfNeeded(); } catch (e) {}
   }, 1600);
+
+  // Vérification douce d'une nouvelle version publiée sur Google Play (Android natif uniquement)
+  setTimeout(() => {
+    try { checkPlayStoreUpdateAvailable(); } catch (e) {}
+  }, 3200);
 }
 
 function checkPendingNotification() {
@@ -13646,6 +13897,209 @@ function downloadAndroidApk() {
   }
 }
 
+// ============================================================================
+// MISE À JOUR DOUCE VIA GOOGLE PLAY & SIGNALEMENT SURICATE SUR POSITION ACTUELLE
+// ============================================================================
+const SURICATE_REPORT_URL = 'https://sentinelles.sportsdenature.fr/';
+
+function getNativeAppVersionCode() {
+  if (!window.AndroidBridge) return null;
+  try {
+    if (typeof window.AndroidBridge.getVersionCode === 'function') {
+      const code = Number(window.AndroidBridge.getVersionCode());
+      if (!isNaN(code) && code > 0) return code;
+    }
+    if (typeof window.AndroidBridge.getVersionName === 'function') {
+      const match = String(window.AndroidBridge.getVersionName()).match(/\((\d+)\)/);
+      if (match) {
+        const parsed = parseInt(match[1], 10);
+        if (!isNaN(parsed) && parsed > 0) return parsed;
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+async function checkPlayStoreUpdateAvailable(options = {}) {
+  const forceTest = Boolean(options && options.forceTest);
+  const isNative = Boolean(window.IS_NATIVE_ANDROID_APP || typeof window.AndroidBridge !== 'undefined');
+  if (!isNative && !forceTest) return { updated: false, reason: 'web' };
+
+  const currentCode = getNativeAppVersionCode();
+  if (!currentCode) return { updated: false, reason: 'no_version_code' };
+
+  try {
+    let data = (options && options.mockManifest) ? options.mockManifest : null;
+    if (!data) {
+      const res = await fetch(`./playstore_version.json?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return { updated: false, reason: 'fetch_error' };
+      data = await res.json();
+    }
+
+    const latestCode = Number(data && data.latestVersionCode);
+    const playUrl = String((data && data.playStoreUrl) || '').trim();
+    if (!latestCode || isNaN(latestCode) || latestCode <= currentCode) {
+      return { updated: false, reason: 'up_to_date', currentCode, latestCode };
+    }
+    if (!playUrl.startsWith('https://play.google.com/')) {
+      return { updated: false, reason: 'invalid_play_url' };
+    }
+
+    const promptedKey = 'rando_update_prompted_code';
+    if (!forceTest && sessionStorage.getItem(promptedKey) === String(latestCode)) {
+      return { updated: false, reason: 'already_prompted' };
+    }
+    try { sessionStorage.setItem(promptedKey, String(latestCode)); } catch (e) {}
+
+    const latestName = data.latestVersionName || `v${latestCode}`;
+    const notesText = data.releaseNotes ? `\n\nNouveautés : ${data.releaseNotes}` : '';
+    const promptPromise = showConfirmDialog({
+      title: `✨ Mise à jour disponible (${latestName})`,
+      message: `Une version plus récente de RandoTracker est disponible sur Google Play.${notesText}`,
+      confirmText: '📲 Mettre à jour sur Google Play',
+      cancelText: 'Plus tard',
+      isDanger: false
+    });
+
+    if (options && options.skipConfirmWait) {
+      return { updated: true, latestCode, playStoreUrl: playUrl, promptPending: true };
+    }
+
+    const confirmed = await promptPromise;
+    if (confirmed) {
+      if (window.AndroidBridge && typeof window.AndroidBridge.openExternalUrl === 'function') {
+        window.AndroidBridge.openExternalUrl(playUrl);
+      } else {
+        window.open(playUrl, '_blank', 'noopener,noreferrer');
+      }
+    }
+    return { updated: true, latestCode, confirmed, playStoreUrl: playUrl };
+  } catch (e) {
+    console.warn('[PlayStoreUpdate] Verification impossible:', e);
+    return { updated: false, reason: 'exception' };
+  }
+}
+
+function buildSuricateClipboardText(pos) {
+  if (!pos || typeof pos.lat !== 'number' || typeof pos.lon !== 'number' || isNaN(pos.lat) || isNaN(pos.lon)) {
+    return '';
+  }
+  const lines = ['🛡️ Signalement Suricate (RandoTracker)'];
+  if (pos.cityName) lines.push(`Commune : ${pos.cityName}`);
+  lines.push(`GPS (DD) : ${formatDD(pos.lat, pos.lon)}`);
+  lines.push(`GPS (DMS) : ${formatDMS(pos.lat, pos.lon)}`);
+  lines.push(`UTM : ${formatUTM(pos.lat, pos.lon)}`);
+  if (typeof pos.ele === 'number' && !isNaN(pos.ele) && pos.ele !== 0) {
+    lines.push(`Altitude : ${Math.round(pos.ele)} m`);
+  }
+  return lines.join('\n');
+}
+
+function openExternalUrlSafe(url) {
+  if (!url) return;
+  if (window.AndroidBridge && typeof window.AndroidBridge.openExternalUrl === 'function') {
+    window.AndroidBridge.openExternalUrl(url);
+    return;
+  }
+  try {
+    const w = window.open(url, '_blank', 'noopener,noreferrer');
+    if (!w || w.closed) {
+      window.location.assign(url);
+    }
+  } catch (e) {
+    window.location.href = url;
+  }
+}
+
+function reportSuricateAtPosition(customCoords = null, options = {}) {
+  const hasCustom = customCoords && typeof customCoords.lat === 'number' && typeof customCoords.lon === 'number' && !isNaN(customCoords.lat) && !isNaN(customCoords.lon);
+  const hasMe = state.myUser && typeof state.myUser.lat === 'number' && typeof state.myUser.lon === 'number' && !isNaN(state.myUser.lat) && !isNaN(state.myUser.lon);
+  const pos = hasCustom
+    ? {
+        lat: customCoords.lat,
+        lon: customCoords.lon,
+        ele: customCoords.ele || 0,
+        cityName: customCoords.cityName || ''
+      }
+    : (hasMe
+      ? {
+          lat: state.myUser.lat,
+          lon: state.myUser.lon,
+          ele: state.myUser.ele || 0,
+          cityName: state.myUser.cityName || ''
+        }
+      : null);
+
+  if (!pos) {
+    showToast('📡 Position GPS non disponible pour Suricate', 'warn');
+    return false;
+  }
+
+  const clipText = buildSuricateClipboardText(pos);
+  copyToClipboard(
+    clipText,
+    '🛡️ Coordonnées copiées ! Ouverture de Suricate...',
+    'Coordonnées pour signalement Suricate :'
+  );
+
+  if (options && options.createGroupWaypoint) {
+    const wpt = {
+      id: 'wpt_suricate_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      name: 'Alerte Suricate',
+      icon: '⚠️',
+      lat: Number(pos.lat.toFixed(6)),
+      lon: Number(pos.lon.toFixed(6)),
+      ele: Math.round(pos.ele || 0),
+      cityName: pos.cityName || '',
+      desc: 'Incident signalé sur Suricate',
+      author: state.myUser.name || 'Randonneur',
+      authorId: state.myUser.id,
+      time: Date.now()
+    };
+    state.waypoints.push(wpt);
+    saveWaypointsToStorage();
+    state.waypointsVisible = true;
+    renderAllWaypoints();
+    publishMessage({
+      type: 'share_waypoint',
+      waypoint: wpt
+    });
+  }
+
+  openExternalUrlSafe(SURICATE_REPORT_URL);
+  return true;
+}
+
+function reportSuricateAtMyPosition() {
+  if (state.map) {
+    try { state.map.closePopup(); } catch (e) {}
+  }
+  return reportSuricateAtPosition(null, { createGroupWaypoint: false });
+}
+
+function reportSuricateFromWaypointModal(shareWithGroup = false) {
+  const pos = resolvePendingWaypointPosition();
+  if (!pos) {
+    showToast('📡 Position indisponible pour Suricate', 'warn');
+    return false;
+  }
+  const cityEl = document.getElementById('wpt-coords-city');
+  let city = (cityEl && cityEl.textContent && !cityEl.textContent.includes('...') && !cityEl.textContent.includes('--'))
+    ? cityEl.textContent.trim()
+    : (state.myUser && state.myUser.cityName ? state.myUser.cityName : '');
+  if (['France', 'Espagne', 'Suisse', 'Royaume-Uni', 'Zone internationale', 'Inconnue'].includes(city)) {
+    city = '';
+  }
+  const coords = {
+    lat: pos.lat,
+    lon: pos.lon,
+    ele: pos.ele || 0,
+    cityName: city
+  };
+  closeWaypointModal();
+  return reportSuricateAtPosition(coords, { createGroupWaypoint: Boolean(shareWithGroup) });
+}
+
 window.openUserManual = openUserManual;
 window.downloadAndroidApk = downloadAndroidApk;
 window.formatDD = formatDD;
@@ -13691,6 +14145,15 @@ window.computeBatteryScreenBreakdown = computeBatteryScreenBreakdown;
 window.getScreenState = getScreenState;
 window.getDeviceModelName = getDeviceModelName;
 window.buildBatteryExportCanvas = buildBatteryExportCanvas;
+window.syncNativeRecordedPoints = syncNativeRecordedPoints;
+window.recomputeRecordedTrackMetrics = recomputeRecordedTrackMetrics;
+window.syncNativeRecordingState = syncNativeRecordingState;
+window.getNativeAppVersionCode = getNativeAppVersionCode;
+window.checkPlayStoreUpdateAvailable = checkPlayStoreUpdateAvailable;
+window.buildSuricateClipboardText = buildSuricateClipboardText;
+window.reportSuricateAtPosition = reportSuricateAtPosition;
+window.reportSuricateAtMyPosition = reportSuricateAtMyPosition;
+window.reportSuricateFromWaypointModal = reportSuricateFromWaypointModal;
 
 window.state = state;
 

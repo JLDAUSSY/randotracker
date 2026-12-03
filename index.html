@@ -58,7 +58,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1457919469523324" crossorigin="anonymous"></script>
 
   <!-- Custom Styles with Cache-Busting v120 -->
-  <link rel="stylesheet" href="styles.css?v=145" />
+  <link rel="stylesheet" href="styles.css?v=146" />
   <style>
     html, body {
       background-color: #020617 !important;
@@ -100,7 +100,7 @@
           <span class="text-[9px] sm:text-[10px] text-slate-400 group-hover:text-slate-100 font-bold tracking-wider transition items-center gap-0.5 hidden min-[380px]:flex">
             <span class="opacity-60 font-medium">by</span> <span class="font-black text-slate-200 group-hover:text-emerald-400">JLD</span>
           </span>
-          <span class="text-[8.5px] sm:text-[9.5px] px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-black border border-emerald-500/30 shrink-0" id="header-app-version">v1.4.26</span>
+          <span class="text-[8.5px] sm:text-[9.5px] px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-black border border-emerald-500/30 shrink-0" id="header-app-version">v1.4.27</span>
         </div>
       </div>
     </div>
@@ -465,7 +465,7 @@
               <i data-lucide="user-x" class="w-4 h-4 text-amber-400"></i>
               <span>Purger marcheurs</span>
             </button>
-            <button onclick="clearHikeSession()" class="py-2.5 px-2 rounded-xl bg-slate-800/90 hover:bg-red-950/80 border border-slate-700 hover:border-red-500/60 text-slate-300 hover:text-red-300 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-95" title="Effacer à la fois les traces et les participants pour une nouvelle rando">
+            <button id="btn-drawer-new-hike" onclick="clearHikeSession()" class="py-2.5 px-2 rounded-xl bg-slate-800/90 hover:bg-red-950/80 border border-slate-700 hover:border-red-500/60 text-slate-300 hover:text-red-300 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-95" title="Effacer à la fois les traces et les participants pour une nouvelle rando">
               <i data-lucide="rotate-ccw" class="w-4 h-4 text-red-400"></i>
               <span>Nouvelle Rando</span>
             </button>
@@ -748,6 +748,12 @@
       <!-- CORPS DÉFILANT AVEC ASCENSEUR VISIBLE CLASSIQUE (WORD / EXCEL) -->
       <div id="tracks-modal-body" class="p-4 sm:p-5 space-y-4 overflow-y-scroll flex-1 office-scrollbar" style="overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;">
 
+        <!-- BANDEAU MODE INVITÉ QR CODE (LECTURE SEULE) -->
+        <div id="tracks-modal-guest-banner" class="hidden rounded-2xl bg-sky-950/70 border border-sky-500/50 px-3.5 py-2.5 text-xs text-sky-200 font-bold flex items-start gap-2.5 shadow-inner">
+          <span class="text-base leading-none shrink-0">🔒</span>
+          <span>Mode Invité QR Code — Lecture seule sur les traces du groupe (affichage, zoom, dénivelé et votre enregistrement personnel restent disponibles).</span>
+        </div>
+
         <!-- ENREGISTREUR DE TRACE GPS EN DIRECT -->
         <div id="track-recorder-card" class="bg-slate-800/90 border-2 border-rose-500/40 rounded-2xl p-3.5 flex flex-col gap-2.5 shadow-lg">
           <div class="flex items-center justify-between">
@@ -817,12 +823,12 @@
           </button>
         </div>
         <!-- Boutons de Synchronisation GPX Manuelle (Résout le cas des invités QR Code) -->
-        <div class="grid grid-cols-2 gap-2">
-          <button type="button" onclick="broadcastTracksToRoom()" class="py-2.5 px-3 rounded-xl bg-blue-600/30 hover:bg-blue-600/50 text-blue-200 hover:text-white font-black text-xs flex items-center justify-center gap-1.5 border border-blue-500/50 transition active:scale-95" title="Diffuser immédiatement vos traces à tous les invités connectés">
+        <div class="grid grid-cols-2 gap-2" id="tracks-modal-sync-actions">
+          <button type="button" id="btn-broadcast-tracks" onclick="broadcastTracksToRoom()" class="py-2.5 px-3 rounded-xl bg-blue-600/30 hover:bg-blue-600/50 text-blue-200 hover:text-white font-black text-xs flex items-center justify-center gap-1.5 border border-blue-500/50 transition active:scale-95" title="Diffuser immédiatement vos traces à tous les invités connectés">
             <i data-lucide="radio" class="w-4 h-4 text-blue-400"></i>
             <span>📡 Diffuser traces</span>
           </button>
-          <button type="button" onclick="requestTracksFromRoom()" class="py-2.5 px-3 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 hover:text-white font-black text-xs flex items-center justify-center gap-1.5 border border-indigo-500/50 transition active:scale-95" title="Demander aux autres participants de vous renvoyer la trace GPX">
+          <button type="button" id="btn-request-tracks" onclick="requestTracksFromRoom()" class="py-2.5 px-3 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 hover:text-white font-black text-xs flex items-center justify-center gap-1.5 border border-indigo-500/50 transition active:scale-95" title="Demander aux autres participants de vous renvoyer la trace GPX">
             <i data-lucide="download" class="w-4 h-4 text-indigo-400"></i>
             <span>📥 Demander trace</span>
           </button>
@@ -1084,6 +1090,25 @@
         <div class="flex items-baseline justify-between gap-2 text-xs font-mono font-bold text-amber-300">
           <span class="text-[10px] text-slate-400 font-sans font-black uppercase shrink-0">UTM :</span>
           <span id="wpt-coords-utm" class="truncate select-all text-right">--</span>
+        </div>
+      </div>
+
+      <!-- Raccourci Alerte Suricate (Sentinelles des Sports de Nature) -->
+      <div id="wpt-suricate-bar" class="rounded-2xl bg-amber-950/40 border border-amber-500/50 p-2.5 flex flex-col gap-2 shrink-0">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-black uppercase tracking-wide text-amber-300 flex items-center gap-1.5">
+            <span>🛡️</span>
+            <span>Incident sentier ? (Suricate)</span>
+          </span>
+          <span class="text-[10px] text-amber-200/75 font-semibold">Coords copiées auto</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" id="btn-wpt-suricate-alert" onclick="reportSuricateFromWaypointModal(false)" class="py-2 px-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer" title="Copier les coordonnées et ouvrir Suricate">
+            <span>🛡️ Signaler (ici)</span>
+          </button>
+          <button type="button" id="btn-wpt-suricate-group" onclick="reportSuricateFromWaypointModal(true)" class="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-amber-900/60 text-amber-200 border border-amber-500/50 font-black text-[11px] flex items-center justify-center gap-1 shadow transition active:scale-95 cursor-pointer" title="Ouvrir Suricate et partager un repère d'alerte au groupe">
+            <span>⚠️ + Repère groupe</span>
+          </button>
         </div>
       </div>
 
@@ -2390,6 +2415,6 @@
   </div>
 
   <!-- Main Application Script with Cache-Busting v130 -->
-  <script src="app.js?v=145"></script>
+  <script src="app.js?v=146"></script>
 </body>
 </html>
