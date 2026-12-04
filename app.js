@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.27 (66) • Cache v147`,
+        `Version : v1.4.27 (66) • Cache v148`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -3932,6 +3932,7 @@ function openTracksModal() {
     delete innerCard.dataset.dragY;
     delete innerCard.dataset.interactiveActive;
   }
+  try { syncNativeRecordedPoints(); } catch (e) {}
   renderTracksModalContent();
   renderTrackAdBanner();
   updateRecorderUI();
@@ -4247,9 +4248,16 @@ function syncNativeRecordedPoints() {
   }
 }
 
+let recorderTimerTicks = 0;
+
 function startRecorderTimer() {
   if (recorderTimerInterval) clearInterval(recorderTimerInterval);
+  recorderTimerTicks = 0;
   recorderTimerInterval = setInterval(() => {
+    recorderTimerTicks++;
+    if (recorderTimerTicks % 5 === 0 && state.recording && state.recording.isActive && !state.recording.isPaused) {
+      try { syncNativeRecordedPoints(); } catch (e) {}
+    }
     updateRecorderUI();
   }, 1000);
 }
@@ -4258,6 +4266,14 @@ function stopRecorderTimer() {
   if (recorderTimerInterval) {
     clearInterval(recorderTimerInterval);
     recorderTimerInterval = null;
+  }
+}
+
+function startOrResumeTrackRecording() {
+  if (state.recording && state.recording.isActive && state.recording.isPaused) {
+    resumeTrackRecording();
+  } else {
+    startTrackRecording();
   }
 }
 
@@ -4559,6 +4575,13 @@ function updateRecorderUI() {
       livePill.classList.add('hidden');
     }
   }
+
+  // Bandeau d'avertissement doux pour les anciennes versions natives (<= 1.4.26)
+  const legacyBanner = document.getElementById('recorder-legacy-native-banner');
+  if (legacyBanner) {
+    const isLegacyNative = Boolean(window.AndroidBridge) && typeof window.AndroidBridge.setNativeRecordingState !== 'function';
+    legacyBanner.classList.toggle('hidden', !isLegacyNative);
+  }
 }
 
 function escapeXml(str) {
@@ -4840,7 +4863,8 @@ function loadRecordedTrackFromStorage() {
     const raw = localStorage.getItem('rando_recorded_track_v1');
     if (!raw) return;
     const data = JSON.parse(raw);
-    if (!data || !Array.isArray(data.points) || data.points.length === 0) return;
+    if (!data || !Array.isArray(data.points)) return;
+    if (data.points.length === 0 && !data.isActive && !data.isPaused) return;
 
     state.recording.isActive = !!data.isActive;
     state.recording.isPaused = !!data.isPaused;
@@ -4851,7 +4875,7 @@ function loadRecordedTrackFromStorage() {
     state.recording.eleGain = data.eleGain || 0;
     state.recording.eleLoss = data.eleLoss || 0;
     state.recording.points = data.points;
-    state.recording.lastPoint = data.points[data.points.length - 1];
+    state.recording.lastPoint = data.points.length > 0 ? data.points[data.points.length - 1] : null;
 
     // Restaurer le tracé Leaflet sur la carte si disponible
     if (state.map && state.recording.points.length > 0) {
@@ -10485,6 +10509,9 @@ function resyncRealtimeOnResume() {
           state.myUser.accuracy = pos.coords.accuracy || state.myUser.accuracy || 10;
           state.lastGpsPos = { lat: pos.coords.latitude, lon: pos.coords.longitude };
           state.lastGpsTimestamp = Date.now();
+          if (state.recording && state.recording.isActive && !state.recording.isPaused) {
+            addPointToRecordedTrack(pos.coords.latitude, pos.coords.longitude, state.myUser.ele, state.lastGpsTimestamp, pos.coords.accuracy);
+          }
           broadcastMyPosition(true);
         },
         () => {},
@@ -14378,6 +14405,7 @@ window.copyCoordinatesGeneric = copyCoordinatesGeneric;
 window.savePoiAsWaypoint = savePoiAsWaypoint;
 window.updateRecenterButtonUi = updateRecenterButtonUi;
 window.startTrackRecording = startTrackRecording;
+window.startOrResumeTrackRecording = startOrResumeTrackRecording;
 window.pauseTrackRecording = pauseTrackRecording;
 window.resumeTrackRecording = resumeTrackRecording;
 window.toggleTrackRecording = toggleTrackRecording;
@@ -14415,6 +14443,7 @@ window.stopGpsWatch = stopGpsWatch;
 window.updateQrGuestPocketBanner = updateQrGuestPocketBanner;
 window.dismissQrPocketBanner = dismissQrPocketBanner;
 window.activatePocketFromBanner = activatePocketFromBanner;
+window.openExternalUrlSafe = openExternalUrlSafe;
 
 window.state = state;
 

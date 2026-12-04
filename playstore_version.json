@@ -1,6 +1,6 @@
 {
-  "latestVersionCode": 65,
-  "latestVersionName": "1.4.26",
+  "latestVersionCode": 66,
+  "latestVersionName": "1.4.27",
   "playStoreUrl": "https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker",
-  "releaseNotes": "Enregistrement GPS en arrière-plan amélioré, correction du réglage batterie, mode invité lecture seule et alerte Suricate."
+  "releaseNotes": "Enregistrement GPS en arrière-plan amélioré, suivi GPS fiabilisé (invités QR), correction du réglage batterie, mode invité lecture seule et alerte Suricate."
 }

@@ -58,7 +58,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1457919469523324" crossorigin="anonymous"></script>
 
   <!-- Custom Styles with Cache-Busting v120 -->
-  <link rel="stylesheet" href="styles.css?v=147" />
+  <link rel="stylesheet" href="styles.css?v=148" />
   <style>
     html, body {
       background-color: #020617 !important;
@@ -788,9 +788,15 @@
               <div class="text-sm font-black text-sky-400 font-mono" id="recorder-points-display">0 pt</div>
             </div>
           </div>
+          <div id="recorder-legacy-native-banner" class="hidden rounded-xl bg-amber-950/70 border border-amber-500/50 px-3 py-2 text-[11px] text-amber-200 font-semibold flex items-center justify-between gap-2">
+            <span>⚠️ Ancienne version Android (≤ 1.4.26) : mettez à jour vers 1.4.27 sur Google Play pour enregistrer écran éteint.</span>
+            <button type="button" id="btn-recorder-update-playstore" onclick="openExternalUrlSafe('https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker')" class="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] cursor-pointer">
+              Google Play
+            </button>
+          </div>
           <!-- Boutons d'action Enregistreur -->
           <div class="flex items-center gap-2" id="recorder-actions-container">
-            <button type="button" id="btn-recorder-start" onclick="startTrackRecording()" class="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow transition active:scale-95 cursor-pointer">
+            <button type="button" id="btn-recorder-start" onclick="startOrResumeTrackRecording()" class="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow transition active:scale-95 cursor-pointer">
               <span id="btn-recorder-start-icon">▶️</span>
               <span id="btn-recorder-start-label">Démarrer</span>
             </button>
@@ -2430,6 +2436,6 @@
   </div>
 
   <!-- Main Application Script with Cache-Busting v130 -->
-  <script src="app.js?v=147"></script>
+  <script src="app.js?v=148"></script>
 </body>
 </html>

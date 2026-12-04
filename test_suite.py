@@ -632,9 +632,9 @@ run_test("Partage MQTT Traces : Aucun envoi sync_tracks avec state.tracks brut (
 run_test("Profil Altimétrique Anti-Saut : normalizeTrackMetrics, refreshElevationUserMarker, animation false et update('none')", lambda: 'function normalizeTrackMetrics' in js_text and 'function refreshElevationUserMarker' in js_text and 'animation: false' in js_text and "state.chartInstance.update('none')" in js_text)
 run_test("Partage MQTT Salon : sanitizeRoomCode, publishSyncTracks et mqttConnectedRoom définis + #save-room-btn relié à joinRoomDirectly", lambda: 'function sanitizeRoomCode' in js_text and 'function publishSyncTracks' in js_text and 'let mqttConnectedRoom' in js_text and 'joinRoomDirectly(sanitized' in js_text)
 run_test("Partage MQTT Salon : Aucun doublon request_presence ni blocage sync_tracks sur même prénom dans user_joined", lambda: js_text.count("data.type === 'request_presence'") == 1 and 'function isSameNameCloneUser' in js_text)
-run_test("Cache Service Worker v147 cohérent (index.html, sw.js, app.js)", lambda: 'v=147' in html_text and 'rando-tracker-v147' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v147' in js_text)
+run_test("Cache Service Worker v148 cohérent (index.html, sw.js, app.js)", lambda: 'v=148' in html_text and 'rando-tracker-v148' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v148' in js_text)
 run_test("Enregistreur Natif & Précision <= 45m : syncNativeRecordedPoints, recomputeRecordedTrackMetrics et MAX_RECORDING_ACCURACY_METERS", lambda: 'MAX_RECORDING_ACCURACY_METERS = 45' in js_text and 'function syncNativeRecordedPoints' in js_text and 'function recomputeRecordedTrackMetrics' in js_text and 'function syncNativeRecordingState' in js_text)
-run_test("Manifeste Version Google Play : playstore_version.json valide et non mis en cache par SW", lambda: os.path.exists(os.path.join(PROJECT_DIR, 'playstore_version.json')) and 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '.apk' not in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'playstore_version.json' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read())
+run_test("Manifeste Version Google Play : playstore_version.json à 1.4.27 (66) et non mis en cache par SW", lambda: os.path.exists(os.path.join(PROJECT_DIR, 'playstore_version.json')) and '"latestVersionCode": 66' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '"latestVersionName": "1.4.27"' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '.apk' not in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'playstore_version.json' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read())
 run_test("Mise à jour Google Play : checkPlayStoreUpdateAvailable et getNativeAppVersionCode définies", lambda: 'function getNativeAppVersionCode' in js_text and 'async function checkPlayStoreUpdateAvailable' in js_text)
 run_test("Mode Invité QR Code Lecture Seule : Bandeau, setUserOrganizerRole et gardes traces GPX", lambda: bool(soup.find(id='tracks-modal-guest-banner')) and bool(soup.find(id='btn-broadcast-tracks')) and bool(soup.find(id='btn-request-tracks')) and bool(soup.find(id='btn-drawer-new-hike')) and 'function setUserOrganizerRole' in js_text)
 run_test("Alerte Suricate Position Actuelle : Boutons IHM et fonctions reportSuricateAtPosition / FromWaypointModal", lambda: bool(soup.find(id='btn-wpt-suricate-alert')) and bool(soup.find(id='btn-wpt-suricate-group')) and 'btn-suricate-my-pos' in js_text and 'function reportSuricateAtPosition' in js_text and 'https://sentinelles.sportsdenature.fr/' in js_text)
@@ -647,6 +647,7 @@ run_test("Guidage Mode Poche Invité QR : Bandeau #qr-guest-pocket-banner et ast
 _service_java_txt = open(os.path.join(PROJECT_DIR, 'android-project', 'app', 'src', 'main', 'java', 'fr', 'jldaussy', 'randotracker', 'RandoGpsForegroundService.java'), 'r', encoding='utf-8').read()
 _activity_java_txt = open(os.path.join(PROJECT_DIR, 'android-project', 'app', 'src', 'main', 'java', 'fr', 'jldaussy', 'randotracker', 'RandoMainActivity.java'), 'r', encoding='utf-8').read()
 run_test("Service Natif Android Anti-Gel : sanitizeRoomCodeNative, lastGpsFixTime, MQTT_BROKERS et startGpsService sur permissions", lambda: 'sanitizeRoomCodeNative' in _service_java_txt and 'lastGpsFixTime' in _service_java_txt and 'MQTT_BROKERS' in _service_java_txt and 'startGpsService();' in _activity_java_txt[_activity_java_txt.find('onRequestPermissionsResult'):_activity_java_txt.find('onActivityResult')])
+run_test("Enregistreur GPX v148 : startOrResumeTrackRecording, bandeau <= 1.4.26, synchro modale et persistance 0-point", lambda: 'function startOrResumeTrackRecording' in js_text and 'startOrResumeTrackRecording()' in html_text and bool(soup.find(id='recorder-legacy-native-banner')) and 'data.points.length === 0 && !data.isActive && !data.isPaused' in js_text and 'openTracksModal' in js_text and 'recorderTimerTicks % 5 === 0' in js_text)
 
 # ----------------------------------------------------------------------
 # 6. TESTS DE LIVRAISON SERVEUR HTTP (LOCAL) & STATIQUES
@@ -1676,6 +1677,67 @@ try:
                  delete window._mergedPreservedCoords;
                  delete window._guestBannerVisible;
                  delete window._orgBannerHidden;
+                 return ok;
+             """))
+
+    # 10h. Enregistreur GPX v148 : Persistance 0-point, reprise après pause, synchro openTracksModal et bandeau <= 1.4.26
+    test_btn("Enregistreur GPX v148 : Persistance isActive à 0 point, startOrResumeTrackRecording, synchro openTracksModal et bandeau <= 1.4.26",
+             lambda: sim_driver.execute_script("""
+                 window.resetTrackRecording();
+                 // 1. Persistance isActive=true même à 0 point
+                 localStorage.setItem('rando_recorded_track_v1', JSON.stringify({
+                     isActive: true,
+                     isPaused: false,
+                     startTime: Date.now() - 4000,
+                     points: []
+                 }));
+                 window.loadRecordedTrackFromStorage();
+                 window._persistedZeroActive = Boolean(window.state.recording.isActive === true && window.state.recording.points.length === 0);
+
+                 // 2. Bouton Reprendre après pause cumule accumulatedPausedMs
+                 window.pauseTrackRecording();
+                 window.state.recording.pauseTime = Date.now() - 5000;
+                 window.state.recording.accumulatedPausedMs = 0;
+                 window.startOrResumeTrackRecording();
+                 window._resumedAfterPause = Boolean(!window.state.recording.isPaused && window.state.recording.accumulatedPausedMs >= 4000);
+
+                 // 3. Bandeau <= 1.4.26 vs 1.4.27 + synchro automatique à openTracksModal
+                 window._origBridgeForRecV148 = window.AndroidBridge;
+                 window.AndroidBridge = { getVersionName: () => '1.4.26 (65)' };
+                 window.updateRecorderUI();
+                 const legacyEl = document.getElementById('recorder-legacy-native-banner');
+                 window._legacyVisible = Boolean(legacyEl && !legacyEl.classList.contains('hidden'));
+
+                 window.AndroidBridge = {
+                     getVersionName: () => '1.4.27 (66)',
+                     setNativeRecordingState: () => {},
+                     getNativeRecordedPoints: () => JSON.stringify([
+                         { lat: 43.12500, lon: 5.78500, ele: 120, time: Date.now() - 20000, acc: 10 },
+                         { lat: 43.12600, lon: 5.78600, ele: 125, time: Date.now() - 10000, acc: 10 }
+                     ]),
+                     clearNativeRecordedPoints: () => { window._clearedInOpenModal = true; }
+                 };
+                 window._clearedInOpenModal = false;
+                 window.openTracksModal();
+                 window._modernHidden = Boolean(legacyEl && legacyEl.classList.contains('hidden'));
+                 window._syncedOnOpen = Boolean(window.state.recording.points.length >= 2 && window._clearedInOpenModal);
+             """),
+             lambda: sim_driver.execute_script("""
+                 const ok = window._persistedZeroActive === true &&
+                            window._resumedAfterPause === true &&
+                            window._legacyVisible === true &&
+                            window._modernHidden === true &&
+                            window._syncedOnOpen === true;
+                 window.closeTracksModal();
+                 window.resetTrackRecording();
+                 window.AndroidBridge = window._origBridgeForRecV148;
+                 delete window._origBridgeForRecV148;
+                 delete window._persistedZeroActive;
+                 delete window._resumedAfterPause;
+                 delete window._legacyVisible;
+                 delete window._modernHidden;
+                 delete window._syncedOnOpen;
+                 delete window._clearedInOpenModal;
                  return ok;
              """))
 
