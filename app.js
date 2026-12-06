@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.27 (66) • Cache v148`,
+        `Version : v1.4.27 (66) • Cache v149`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -378,6 +378,7 @@ const state = {
     eleGain: 0,
     eleLoss: 0,
     lastPoint: null,
+    lastNativePointAt: null,
     layer: null,
     startMarker: null
   },
@@ -4122,7 +4123,24 @@ function renderTracksModalContent() {
 // ENREGISTREUR DE TRACE GPS EN DIRECT (TRACK RECORDER & EXPORT GPX 1.1)
 // ============================================================================
 const MAX_RECORDING_ACCURACY_METERS = 45;
+const MAX_RECORDING_SPEED_KMH = 22;
+const RECORDING_ELE_HYSTERESIS_M = 4.0;
 let recorderTimerInterval = null;
+
+function hasNativeTrackRecorder() {
+  return Boolean(
+    window.AndroidBridge &&
+    typeof window.AndroidBridge.setNativeRecordingState === 'function' &&
+    typeof window.AndroidBridge.getNativeRecordedPoints === 'function'
+  );
+}
+
+function shouldAllowWebFallbackPoint() {
+  if (!hasNativeTrackRecorder()) return true;
+  const rec = state.recording || {};
+  const refTs = rec.lastNativePointAt || rec.startTime || 0;
+  return refTs > 0 && (Date.now() - refTs > 35000);
+}
 
 function syncNativeRecordingState() {
   if (window.AndroidBridge && typeof window.AndroidBridge.setNativeRecordingState === 'function') {
@@ -4139,37 +4157,123 @@ function recomputeRecordedTrackMetrics(points) {
   if (!Array.isArray(points) || points.length === 0) {
     return { points: [], totalDistance: 0, eleGain: 0, eleLoss: 0, lastPoint: null };
   }
-  const clean = [];
+
+  // Normalisation initiale & préservation rawEle/src pour idempotence
+  const normalized = [];
+  for (const pt of points) {
+    if (!pt || typeof pt.lat !== 'number' || typeof pt.lon !== 'number' || isNaN(pt.lat) || isNaN(pt.lon)) continue;
+    const rawEleVal = (typeof pt.rawEle === 'number' && !isNaN(pt.rawEle))
+      ? Math.round(pt.rawEle * 10) / 10
+      : ((typeof pt.ele === 'number' && !isNaN(pt.ele)) ? Math.round(pt.ele * 10) / 10 : null);
+    normalized.push({
+      lat: Number(pt.lat),
+      lon: Number(pt.lon),
+      ele: rawEleVal,
+      rawEle: rawEleVal,
+      time: Number(pt.time) || Date.now(),
+      src: pt.src === 'native' ? 'native' : 'web'
+    });
+  }
+  normalized.sort((a, b) => a.time - b.time);
+
+  // Passe 0 : priorité au flux natif pour éviter l'entrelacement WebView / Service natif
+  const nativeTimes = normalized.filter(p => p.src === 'native').map(p => p.time);
+  const dedupedBySource = nativeTimes.length > 0
+    ? normalized.filter(p => p.src === 'native' || !nativeTimes.some(nt => Math.abs(p.time - nt) <= 12000))
+    : normalized;
+
+  // Passe 1 : filtre anti-bruit (< 5m / < 1.5s) et filtre vitesse pédestre réaliste (<= 22 km/h)
+  const pass1 = [];
+  for (const pt of dedupedBySource) {
+    if (pass1.length > 0) {
+      const prev = pass1[pass1.length - 1];
+      if (Math.abs(pt.time - prev.time) < 1500) continue;
+      const distKm = calculateDistance(prev.lat, prev.lon, pt.lat, pt.lon);
+      if (distKm < 0.005) continue;
+      const dtSec = (pt.time - prev.time) / 1000;
+      if (dtSec > 0 && dtSec < 120 && (distKm / (dtSec / 3600)) > MAX_RECORDING_SPEED_KMH) continue;
+    }
+    pass1.push(Object.assign({}, pt));
+  }
+
+  // Passe 2 : élagage itératif des pics aller-retour (ping-pong) et faux premier point à froid
+  let cur = pass1;
+  for (let iter = 0; iter < 3; iter++) {
+    if (cur.length < 3) break;
+    let dropped = 0;
+
+    const d01M = calculateDistance(cur[0].lat, cur[0].lon, cur[1].lat, cur[1].lon) * 1000;
+    const d12M = calculateDistance(cur[1].lat, cur[1].lon, cur[2].lat, cur[2].lon) * 1000;
+    const dt01Sec = (cur[1].time - cur[0].time) / 1000;
+    if (d01M > 45 && dt01Sec < 60 && d12M < 25) {
+      cur = cur.slice(1);
+      dropped++;
+      if (cur.length < 3) break;
+    }
+
+    const next = [cur[0]];
+    for (let i = 1; i < cur.length - 1; i++) {
+      const a = next[next.length - 1];
+      const b = cur[i];
+      const c = cur[i + 1];
+      const dAB = calculateDistance(a.lat, a.lon, b.lat, b.lon) * 1000;
+      const dBC = calculateDistance(b.lat, b.lon, c.lat, c.lon) * 1000;
+      const dAC = calculateDistance(a.lat, a.lon, c.lat, c.lon) * 1000;
+      const dtAC = (c.time - a.time) / 1000;
+      if (dAB > 8 && dBC > 8 && dAC < 0.45 * (dAB + dBC) && dtAC < 120) {
+        dropped++;
+        continue;
+      }
+      next.push(b);
+    }
+    next.push(cur[cur.length - 1]);
+    cur = next;
+    if (dropped === 0) break;
+  }
+
+  // Passe 3 : lissage médian glissant 5 points de l'altitude + calcul distance et D+/D- par hystérésis (4 m)
+  const clean = cur.map((pt, idx) => {
+    const win = [];
+    for (let j = Math.max(0, idx - 2); j <= Math.min(cur.length - 1, idx + 2); j++) {
+      const re = cur[j].rawEle;
+      if (typeof re === 'number' && !isNaN(re)) win.push(re);
+    }
+    let smoothedEle = pt.rawEle;
+    if (win.length > 0) {
+      win.sort((x, y) => x - y);
+      smoothedEle = Math.round(win[Math.floor(win.length / 2)] * 10) / 10;
+    }
+    return {
+      lat: Number(pt.lat),
+      lon: Number(pt.lon),
+      ele: smoothedEle,
+      rawEle: pt.rawEle,
+      time: pt.time,
+      src: pt.src
+    };
+  });
+
   let totalDist = 0;
   let eleGain = 0;
   let eleLoss = 0;
+  let eleRef = null;
 
-  for (const pt of points) {
-    if (!pt || typeof pt.lat !== 'number' || typeof pt.lon !== 'number' || isNaN(pt.lat) || isNaN(pt.lon)) continue;
-    const prev = clean.length > 0 ? clean[clean.length - 1] : null;
-    const ptTime = Number(pt.time) || Date.now();
-
-    if (prev) {
-      if (Math.abs(ptTime - prev.time) < 1500) continue;
-      const distKm = calculateDistance(prev.lat, prev.lon, pt.lat, pt.lon);
-      if (distKm < 0.005) continue;
-      const dtHours = (ptTime - prev.time) / 3600000;
-      if (dtHours > 0 && dtHours < (60 / 3600) && (distKm / dtHours) > 120) continue;
-
-      totalDist += distKm;
-      if (typeof pt.ele === 'number' && !isNaN(pt.ele) && typeof prev.ele === 'number' && !isNaN(prev.ele)) {
-        const dEle = pt.ele - prev.ele;
-        if (dEle >= 1.0) eleGain += dEle;
-        else if (dEle <= -1.0) eleLoss += Math.abs(dEle);
+  for (let i = 0; i < clean.length; i++) {
+    const pt = clean[i];
+    if (i > 0) {
+      totalDist += calculateDistance(clean[i - 1].lat, clean[i - 1].lon, pt.lat, pt.lon);
+    }
+    if (typeof pt.ele === 'number' && !isNaN(pt.ele)) {
+      if (eleRef === null) {
+        eleRef = pt.ele;
+      } else if (pt.ele - eleRef >= RECORDING_ELE_HYSTERESIS_M) {
+        eleGain += (pt.ele - eleRef);
+        eleRef = pt.ele;
+      } else if (eleRef - pt.ele >= RECORDING_ELE_HYSTERESIS_M) {
+        eleLoss += (eleRef - pt.ele);
+        eleRef = pt.ele;
       }
     }
-
-    clean.push({
-      lat: Number(pt.lat),
-      lon: Number(pt.lon),
-      ele: (typeof pt.ele === 'number' && !isNaN(pt.ele)) ? Math.round(pt.ele * 10) / 10 : null,
-      time: ptTime
-    });
   }
 
   return {
@@ -4179,6 +4283,35 @@ function recomputeRecordedTrackMetrics(points) {
     eleLoss,
     lastPoint: clean.length > 0 ? clean[clean.length - 1] : null
   };
+}
+
+function applyRecomputedRecordingState(recomputed) {
+  if (!state.recording || !recomputed) return;
+  state.recording.points = recomputed.points;
+  state.recording.totalDistance = recomputed.totalDistance;
+  state.recording.eleGain = recomputed.eleGain;
+  state.recording.eleLoss = recomputed.eleLoss;
+  state.recording.lastPoint = recomputed.lastPoint;
+
+  if (state.map) {
+    if (recomputed.points.length > 0) {
+      const latlngs = recomputed.points.map(p => [p.lat, p.lon]);
+      if (state.recording.layer) {
+        state.recording.layer.setLatLngs(latlngs);
+      } else {
+        state.recording.layer = L.polyline(latlngs, {
+          color: '#f43f5e',
+          weight: 4,
+          opacity: 0.9,
+          lineJoin: 'round',
+          lineCap: 'round'
+        }).addTo(state.map);
+      }
+    } else if (state.recording.layer) {
+      try { state.map.removeLayer(state.recording.layer); } catch (e) {}
+      state.recording.layer = null;
+    }
+  }
 }
 
 function syncNativeRecordedPoints() {
@@ -4195,12 +4328,17 @@ function syncNativeRecordedPoints() {
       if (!p || typeof p.lat !== 'number' || typeof p.lon !== 'number' || isNaN(p.lat) || isNaN(p.lon)) return false;
       if (typeof p.acc === 'number' && !isNaN(p.acc) && p.acc > MAX_RECORDING_ACCURACY_METERS) return false;
       return true;
-    }).map(p => ({
-      lat: Number(p.lat),
-      lon: Number(p.lon),
-      ele: (typeof p.ele === 'number' && !isNaN(p.ele)) ? Math.round(p.ele * 10) / 10 : null,
-      time: Number(p.time) || Date.now()
-    }));
+    }).map(p => {
+      const eleVal = (typeof p.ele === 'number' && !isNaN(p.ele)) ? Math.round(p.ele * 10) / 10 : null;
+      return {
+        lat: Number(p.lat),
+        lon: Number(p.lon),
+        ele: eleVal,
+        rawEle: eleVal,
+        time: Number(p.time) || Date.now(),
+        src: 'native'
+      };
+    });
 
     if (validNativePts.length === 0) {
       if (typeof window.AndroidBridge.clearNativeRecordedPoints === 'function') {
@@ -4209,31 +4347,13 @@ function syncNativeRecordedPoints() {
       return 0;
     }
 
+    state.recording.lastNativePointAt = Date.now();
     const existing = Array.isArray(state.recording.points) ? state.recording.points : [];
     const combined = [...existing, ...validNativePts].sort((a, b) => (a.time || 0) - (b.time || 0));
     const merged = recomputeRecordedTrackMetrics(combined);
     const addedCount = Math.max(0, merged.points.length - existing.length);
 
-    state.recording.points = merged.points;
-    state.recording.totalDistance = merged.totalDistance;
-    state.recording.eleGain = merged.eleGain;
-    state.recording.eleLoss = merged.eleLoss;
-    state.recording.lastPoint = merged.lastPoint;
-
-    if (state.map && merged.points.length > 0) {
-      const latlngs = merged.points.map(p => [p.lat, p.lon]);
-      if (state.recording.layer) {
-        state.recording.layer.setLatLngs(latlngs);
-      } else {
-        state.recording.layer = L.polyline(latlngs, {
-          color: '#f43f5e',
-          weight: 4,
-          opacity: 0.9,
-          lineJoin: 'round',
-          lineCap: 'round'
-        }).addTo(state.map);
-      }
-    }
+    applyRecomputedRecordingState(merged);
 
     if (typeof window.AndroidBridge.clearNativeRecordedPoints === 'function') {
       try { window.AndroidBridge.clearNativeRecordedPoints(); } catch (e) {}
@@ -4255,7 +4375,7 @@ function startRecorderTimer() {
   recorderTimerTicks = 0;
   recorderTimerInterval = setInterval(() => {
     recorderTimerTicks++;
-    if (recorderTimerTicks % 5 === 0 && state.recording && state.recording.isActive && !state.recording.isPaused) {
+    if (recorderTimerTicks % 3 === 0 && state.recording && state.recording.isActive && !state.recording.isPaused) {
       try { syncNativeRecordedPoints(); } catch (e) {}
     }
     updateRecorderUI();
@@ -4298,9 +4418,9 @@ function startTrackRecording() {
   }
   state.recording.pauseTime = null;
 
-  // Si on a déjà une position GPS valide, on l'ajoute directement comme premier point
-  if (state.myUser && state.myUser.lat !== null && state.myUser.lon !== null && (!state.recording.points || state.recording.points.length === 0)) {
-    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy);
+  // Si le service natif n'est pas actif (Web/PWA), ajouter la position courante si disponible
+  if (!hasNativeTrackRecorder() && state.myUser && state.myUser.lat !== null && state.myUser.lon !== null && (!state.recording.points || state.recording.points.length === 0)) {
+    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy, 'web');
   }
 
   // Repère visuel immédiat 🚩 Départ sur la carte
@@ -4342,9 +4462,9 @@ function resumeTrackRecording() {
   }
   state.recording.isPaused = false;
 
-  // Ajouter la position courante si disponible
-  if (state.myUser && state.myUser.lat !== null && state.myUser.lon !== null) {
-    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy);
+  // Ajouter la position courante si disponible (hors mode service natif pour éviter doublons/sauts)
+  if (!hasNativeTrackRecorder() && state.myUser && state.myUser.lat !== null && state.myUser.lon !== null) {
+    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy, 'web');
   }
 
   startRecorderTimer();
@@ -4357,6 +4477,9 @@ function resumeTrackRecording() {
 function stopTrackRecording() {
   if (!state.recording.isActive && !state.recording.isPaused) return;
   syncNativeRecordedPoints();
+  if (Array.isArray(state.recording.points) && state.recording.points.length > 0) {
+    applyRecomputedRecordingState(recomputeRecordedTrackMetrics(state.recording.points));
+  }
   state.recording.isActive = false;
   state.recording.isPaused = false;
   stopRecorderTimer();
@@ -4366,7 +4489,7 @@ function stopTrackRecording() {
   showToast('⏹️ Enregistrement arrêté. Trace prête pour l\'export GPX !', 'info');
 }
 
-function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null) {
+function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null, source = 'web') {
   if (lat === null || lon === null || isNaN(lat) || isNaN(lon)) return;
   if (!state.recording) return;
   if (typeof accuracy === 'number' && !isNaN(accuracy) && accuracy > MAX_RECORDING_ACCURACY_METERS) {
@@ -4377,14 +4500,18 @@ function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null) {
   const last = state.recording.lastPoint;
 
   if (last) {
+    if (Math.abs(now - (last.time || 0)) < 1500) {
+      return;
+    }
     const distKm = calculateDistance(last.lat, last.lon, lat, lon);
     // Filtrage anti-bruit : ignorer les micros-déplacements < 5m
     if (distKm < 0.005) {
       return;
     }
-    // Filtrage anti-saut GPS aberrants (> 120 km/h)
-    const dtHours = (now - (last.time || now)) / 3600000;
-    if (dtHours > 0 && dtHours < (60 / 3600) && (distKm / dtHours) > 120) {
+    // Filtrage anti-saut GPS aberrants (> 22 km/h en randonnée)
+    const dtSec = (now - (last.time || now)) / 1000;
+    const dtHours = dtSec / 3600;
+    if (dtSec > 0 && dtSec < 120 && dtHours > 0 && (distKm / dtHours) > MAX_RECORDING_SPEED_KMH) {
       return;
     }
 
@@ -4400,11 +4527,14 @@ function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null) {
     }
   }
 
+  const eleVal = (typeof ele === 'number' && !isNaN(ele)) ? Math.round(ele * 10) / 10 : null;
   const point = {
     lat: Number(lat),
     lon: Number(lon),
-    ele: (typeof ele === 'number' && !isNaN(ele)) ? Math.round(ele * 10) / 10 : null,
-    time: now
+    ele: eleVal,
+    rawEle: eleVal,
+    time: now,
+    src: source === 'native' ? 'native' : 'web'
   };
 
   if (!state.recording.points) {
@@ -4426,6 +4556,10 @@ function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null) {
         lineCap: 'round'
       }).addTo(state.map);
     }
+  }
+
+  if (state.recording.points.length >= 3) {
+    applyRecomputedRecordingState(recomputeRecordedTrackMetrics(state.recording.points));
   }
 
   updateRecorderUI();
@@ -4596,6 +4730,11 @@ function escapeXml(str) {
 
 async function exportRecordedGpx() {
   syncNativeRecordedPoints();
+  if (state.recording && Array.isArray(state.recording.points) && state.recording.points.length > 0) {
+    applyRecomputedRecordingState(recomputeRecordedTrackMetrics(state.recording.points));
+    updateRecorderUI();
+    saveRecordedTrackToStorage();
+  }
   const points = (state.recording && Array.isArray(state.recording.points)) ? state.recording.points : [];
   const waypoints = Array.isArray(state.waypoints) ? state.waypoints : [];
 
@@ -4824,6 +4963,7 @@ function resetTrackRecording() {
     eleGain: 0,
     eleLoss: 0,
     lastPoint: null,
+    lastNativePointAt: null,
     layer: null,
     startMarker: null
   };
@@ -6930,9 +7070,9 @@ function startGpsWatch(useHighAccuracy = true) {
       }
     }
 
-    // Enregistrement de trace GPS en direct (si actif et non en pause)
-    if (state.recording && state.recording.isActive && !state.recording.isPaused) {
-      addPointToRecordedTrack(lat, lon, state.myUser.ele, now, pos.coords.accuracy);
+    // Enregistrement de trace GPS en direct (priorité source native 1.4.27+ pour éviter entrelacement/sauts)
+    if (state.recording && state.recording.isActive && !state.recording.isPaused && shouldAllowWebFallbackPoint()) {
+      addPointToRecordedTrack(lat, lon, state.myUser.ele, now, pos.coords.accuracy, 'web');
     }
 
     try {
@@ -10509,8 +10649,8 @@ function resyncRealtimeOnResume() {
           state.myUser.accuracy = pos.coords.accuracy || state.myUser.accuracy || 10;
           state.lastGpsPos = { lat: pos.coords.latitude, lon: pos.coords.longitude };
           state.lastGpsTimestamp = Date.now();
-          if (state.recording && state.recording.isActive && !state.recording.isPaused) {
-            addPointToRecordedTrack(pos.coords.latitude, pos.coords.longitude, state.myUser.ele, state.lastGpsTimestamp, pos.coords.accuracy);
+          if (state.recording && state.recording.isActive && !state.recording.isPaused && shouldAllowWebFallbackPoint()) {
+            addPointToRecordedTrack(pos.coords.latitude, pos.coords.longitude, state.myUser.ele, state.lastGpsTimestamp, pos.coords.accuracy, 'web');
           }
           broadcastMyPosition(true);
         },
@@ -14430,6 +14570,8 @@ window.buildBatteryExportCanvas = buildBatteryExportCanvas;
 window.syncNativeRecordedPoints = syncNativeRecordedPoints;
 window.recomputeRecordedTrackMetrics = recomputeRecordedTrackMetrics;
 window.syncNativeRecordingState = syncNativeRecordingState;
+window.hasNativeTrackRecorder = hasNativeTrackRecorder;
+window.MAX_RECORDING_SPEED_KMH = MAX_RECORDING_SPEED_KMH;
 window.getNativeAppVersionCode = getNativeAppVersionCode;
 window.checkPlayStoreUpdateAvailable = checkPlayStoreUpdateAvailable;
 window.buildSuricateClipboardText = buildSuricateClipboardText;

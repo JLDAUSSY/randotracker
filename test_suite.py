@@ -632,7 +632,7 @@ run_test("Partage MQTT Traces : Aucun envoi sync_tracks avec state.tracks brut (
 run_test("Profil Altimétrique Anti-Saut : normalizeTrackMetrics, refreshElevationUserMarker, animation false et update('none')", lambda: 'function normalizeTrackMetrics' in js_text and 'function refreshElevationUserMarker' in js_text and 'animation: false' in js_text and "state.chartInstance.update('none')" in js_text)
 run_test("Partage MQTT Salon : sanitizeRoomCode, publishSyncTracks et mqttConnectedRoom définis + #save-room-btn relié à joinRoomDirectly", lambda: 'function sanitizeRoomCode' in js_text and 'function publishSyncTracks' in js_text and 'let mqttConnectedRoom' in js_text and 'joinRoomDirectly(sanitized' in js_text)
 run_test("Partage MQTT Salon : Aucun doublon request_presence ni blocage sync_tracks sur même prénom dans user_joined", lambda: js_text.count("data.type === 'request_presence'") == 1 and 'function isSameNameCloneUser' in js_text)
-run_test("Cache Service Worker v148 cohérent (index.html, sw.js, app.js)", lambda: 'v=148' in html_text and 'rando-tracker-v148' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v148' in js_text)
+run_test("Cache Service Worker v149 cohérent (index.html, sw.js, app.js)", lambda: 'v=149' in html_text and 'rando-tracker-v149' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v149' in js_text)
 run_test("Enregistreur Natif & Précision <= 45m : syncNativeRecordedPoints, recomputeRecordedTrackMetrics et MAX_RECORDING_ACCURACY_METERS", lambda: 'MAX_RECORDING_ACCURACY_METERS = 45' in js_text and 'function syncNativeRecordedPoints' in js_text and 'function recomputeRecordedTrackMetrics' in js_text and 'function syncNativeRecordingState' in js_text)
 run_test("Manifeste Version Google Play : playstore_version.json à 1.4.27 (66) et non mis en cache par SW", lambda: os.path.exists(os.path.join(PROJECT_DIR, 'playstore_version.json')) and '"latestVersionCode": 66' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '"latestVersionName": "1.4.27"' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '.apk' not in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'playstore_version.json' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read())
 run_test("Mise à jour Google Play : checkPlayStoreUpdateAvailable et getNativeAppVersionCode définies", lambda: 'function getNativeAppVersionCode' in js_text and 'async function checkPlayStoreUpdateAvailable' in js_text)
@@ -647,7 +647,8 @@ run_test("Guidage Mode Poche Invité QR : Bandeau #qr-guest-pocket-banner et ast
 _service_java_txt = open(os.path.join(PROJECT_DIR, 'android-project', 'app', 'src', 'main', 'java', 'fr', 'jldaussy', 'randotracker', 'RandoGpsForegroundService.java'), 'r', encoding='utf-8').read()
 _activity_java_txt = open(os.path.join(PROJECT_DIR, 'android-project', 'app', 'src', 'main', 'java', 'fr', 'jldaussy', 'randotracker', 'RandoMainActivity.java'), 'r', encoding='utf-8').read()
 run_test("Service Natif Android Anti-Gel : sanitizeRoomCodeNative, lastGpsFixTime, MQTT_BROKERS et startGpsService sur permissions", lambda: 'sanitizeRoomCodeNative' in _service_java_txt and 'lastGpsFixTime' in _service_java_txt and 'MQTT_BROKERS' in _service_java_txt and 'startGpsService();' in _activity_java_txt[_activity_java_txt.find('onRequestPermissionsResult'):_activity_java_txt.find('onActivityResult')])
-run_test("Enregistreur GPX v148 : startOrResumeTrackRecording, bandeau <= 1.4.26, synchro modale et persistance 0-point", lambda: 'function startOrResumeTrackRecording' in js_text and 'startOrResumeTrackRecording()' in html_text and bool(soup.find(id='recorder-legacy-native-banner')) and 'data.points.length === 0 && !data.isActive && !data.isPaused' in js_text and 'openTracksModal' in js_text and 'recorderTimerTicks % 5 === 0' in js_text)
+run_test("Enregistreur GPX v148 : startOrResumeTrackRecording, bandeau <= 1.4.26, synchro modale et persistance 0-point", lambda: 'function startOrResumeTrackRecording' in js_text and 'startOrResumeTrackRecording()' in html_text and bool(soup.find(id='recorder-legacy-native-banner')) and 'data.points.length === 0 && !data.isActive && !data.isPaused' in js_text and 'openTracksModal' in js_text and 'recorderTimerTicks % 3 === 0' in js_text)
+run_test("Enregistreur GPX v149 Anti-Aberrations : MAX_RECORDING_SPEED_KMH, RECORDING_ELE_HYSTERESIS_M, hasNativeTrackRecorder et applyRecomputedRecordingState", lambda: 'MAX_RECORDING_SPEED_KMH = 22' in js_text and 'RECORDING_ELE_HYSTERESIS_M = 4.0' in js_text and 'function hasNativeTrackRecorder' in js_text and 'function applyRecomputedRecordingState' in js_text)
 
 # ----------------------------------------------------------------------
 # 6. TESTS DE LIVRAISON SERVEUR HTTP (LOCAL) & STATIQUES
@@ -1713,7 +1714,7 @@ try:
                      setNativeRecordingState: () => {},
                      getNativeRecordedPoints: () => JSON.stringify([
                          { lat: 43.12500, lon: 5.78500, ele: 120, time: Date.now() - 20000, acc: 10 },
-                         { lat: 43.12600, lon: 5.78600, ele: 125, time: Date.now() - 10000, acc: 10 }
+                         { lat: 43.12512, lon: 5.78510, ele: 125, time: Date.now() - 10000, acc: 10 }
                      ]),
                      clearNativeRecordedPoints: () => { window._clearedInOpenModal = true; }
                  };
@@ -1739,6 +1740,55 @@ try:
                  delete window._syncedOnOpen;
                  delete window._clearedInOpenModal;
                  return ok;
+             """))
+
+    # 10i. Anti-Aberrations GPX v149 (Sanary-sur-Mer : saut 58 km/h, ping-pong, entrelacement natif/web, lissage D+)
+    test_btn("Enregistreur GPX v149 : Rejet saut 58 km/h, élagage ping-pong, priorité source native et lissage D+",
+             lambda: sim_driver.execute_script("""
+                 const t0 = 1764927000000;
+                 // 1. Test rejet saut NETWORK_PROVIDER (127m en 8s) + lissage pic altitude +36m + dédup web/natif
+                 const mixedPts = [
+                     { lat: 43.12340, lon: 5.78040, ele: 57.0, time: t0,         src: 'native' },
+                     { lat: 43.12345, lon: 5.78052, ele: 63.0, time: t0 + 4000,  src: 'web'    }, // Entrelacé <=12s -> écarté
+                     { lat: 43.12351, lon: 5.78067, ele: 57.0, time: t0 + 8000,  src: 'native' },
+                     { lat: 43.12466, lon: 5.78045, ele: 93.0, time: t0 + 16000, src: 'native' }, // Saut 127m en 8s (~58 km/h) -> rejeté
+                     { lat: 43.12354, lon: 5.78097, ele: 58.0, time: t0 + 24000, src: 'native' },
+                     { lat: 43.12362, lon: 5.78125, ele: 95.0, time: t0 + 40000, src: 'native' }, // Pic altitude isolé +36m -> lissé
+                     { lat: 43.12367, lon: 5.78152, ele: 59.0, time: t0 + 56000, src: 'native' },
+                     { lat: 43.12372, lon: 5.78180, ele: 59.0, time: t0 + 72000, src: 'native' }
+                 ];
+                 const res1 = window.recomputeRecordedTrackMetrics(mixedPts);
+
+                 // 2. Test élagage rétroactif d'un pic ping-pong lent (27m aller / 36m retour en 56s)
+                 const pingPongPts = [
+                     { lat: 43.12330, lon: 5.78448, ele: 65.0, time: t0,         src: 'native' },
+                     { lat: 43.12338, lon: 5.78415, ele: 70.7, time: t0 + 16000, src: 'native' }, // Aller-retour ~27m (~6.2 km/h)
+                     { lat: 43.12327, lon: 5.78457, ele: 65.0, time: t0 + 56000, src: 'native' }, // Retour sur sentier (~9m du 1er)
+                     { lat: 43.12320, lon: 5.78470, ele: 65.0, time: t0 + 72000, src: 'native' }
+                 ];
+                 const res2 = window.recomputeRecordedTrackMetrics(pingPongPts);
+
+                 window._v149Check = {
+                     res1Len: res1.points.length,
+                     res1HasJump: res1.points.some(p => Math.abs(p.lat - 43.12466) < 0.00005),
+                     res1HasWebDup: res1.points.some(p => p.src === 'web'),
+                     res1EleGain: res1.eleGain,
+                     res1MaxEle: Math.max(...res1.points.map(p => p.ele)),
+                     res2HasPingPong: res2.points.some(p => Math.abs(p.lon - 5.78415) < 0.00005),
+                     res2Len: res2.points.length
+                 };
+             """),
+             lambda: sim_driver.execute_script("""
+                 const c = window._v149Check;
+                 delete window._v149Check;
+                 return Boolean(c &&
+                     c.res1Len === 6 &&
+                     !c.res1HasJump &&
+                     !c.res1HasWebDup &&
+                     c.res1MaxEle < 65 &&
+                     c.res1EleGain <= 5 &&
+                     !c.res2HasPingPong &&
+                     c.res2Len === 3);
              """))
 
     # 11. Audit Logs DevTools
