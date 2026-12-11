@@ -632,7 +632,7 @@ run_test("Partage MQTT Traces : Aucun envoi sync_tracks avec state.tracks brut (
 run_test("Profil Altimétrique Anti-Saut : normalizeTrackMetrics, refreshElevationUserMarker, animation false et update('none')", lambda: 'function normalizeTrackMetrics' in js_text and 'function refreshElevationUserMarker' in js_text and 'animation: false' in js_text and "state.chartInstance.update('none')" in js_text)
 run_test("Partage MQTT Salon : sanitizeRoomCode, publishSyncTracks et mqttConnectedRoom définis + #save-room-btn relié à joinRoomDirectly", lambda: 'function sanitizeRoomCode' in js_text and 'function publishSyncTracks' in js_text and 'let mqttConnectedRoom' in js_text and 'joinRoomDirectly(sanitized' in js_text)
 run_test("Partage MQTT Salon : Aucun doublon request_presence ni blocage sync_tracks sur même prénom dans user_joined", lambda: js_text.count("data.type === 'request_presence'") == 1 and 'function isSameNameCloneUser' in js_text)
-run_test("Cache Service Worker v149 cohérent (index.html, sw.js, app.js)", lambda: 'v=149' in html_text and 'rando-tracker-v149' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v149' in js_text)
+run_test("Cache Service Worker v150 cohérent (index.html, sw.js, app.js)", lambda: 'v=150' in html_text and 'rando-tracker-v150' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v150' in js_text)
 run_test("Enregistreur Natif & Précision <= 45m : syncNativeRecordedPoints, recomputeRecordedTrackMetrics et MAX_RECORDING_ACCURACY_METERS", lambda: 'MAX_RECORDING_ACCURACY_METERS = 45' in js_text and 'function syncNativeRecordedPoints' in js_text and 'function recomputeRecordedTrackMetrics' in js_text and 'function syncNativeRecordingState' in js_text)
 run_test("Manifeste Version Google Play : playstore_version.json à 1.4.27 (66) et non mis en cache par SW", lambda: os.path.exists(os.path.join(PROJECT_DIR, 'playstore_version.json')) and '"latestVersionCode": 66' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '"latestVersionName": "1.4.27"' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '.apk' not in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'playstore_version.json' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read())
 run_test("Mise à jour Google Play : checkPlayStoreUpdateAvailable et getNativeAppVersionCode définies", lambda: 'function getNativeAppVersionCode' in js_text and 'async function checkPlayStoreUpdateAvailable' in js_text)
@@ -649,6 +649,8 @@ _activity_java_txt = open(os.path.join(PROJECT_DIR, 'android-project', 'app', 's
 run_test("Service Natif Android Anti-Gel : sanitizeRoomCodeNative, lastGpsFixTime, MQTT_BROKERS et startGpsService sur permissions", lambda: 'sanitizeRoomCodeNative' in _service_java_txt and 'lastGpsFixTime' in _service_java_txt and 'MQTT_BROKERS' in _service_java_txt and 'startGpsService();' in _activity_java_txt[_activity_java_txt.find('onRequestPermissionsResult'):_activity_java_txt.find('onActivityResult')])
 run_test("Enregistreur GPX v148 : startOrResumeTrackRecording, bandeau <= 1.4.26, synchro modale et persistance 0-point", lambda: 'function startOrResumeTrackRecording' in js_text and 'startOrResumeTrackRecording()' in html_text and bool(soup.find(id='recorder-legacy-native-banner')) and 'data.points.length === 0 && !data.isActive && !data.isPaused' in js_text and 'openTracksModal' in js_text and 'recorderTimerTicks % 3 === 0' in js_text)
 run_test("Enregistreur GPX v149 Anti-Aberrations : MAX_RECORDING_SPEED_KMH, RECORDING_ELE_HYSTERESIS_M, hasNativeTrackRecorder et applyRecomputedRecordingState", lambda: 'MAX_RECORDING_SPEED_KMH = 22' in js_text and 'RECORDING_ELE_HYSTERESIS_M = 4.0' in js_text and 'function hasNativeTrackRecorder' in js_text and 'function applyRecomputedRecordingState' in js_text)
+_large_needle_soup = soup.find(id='large-compass-needle')
+run_test("Boussole v150 Rose des Vents & Calcul 3D : .large-compass-rotor (view-box), graduations/cardinaux dans #large-compass-needle et helpers 3D/circulaires", lambda: '.large-compass-rotor' in css_text and 'transform-box: view-box' in css_text and 'function computeCompassHeadingFromOrientation' in js_text and 'function computeShortestCumulativeAngle' in js_text and 'function angularDiffDeg' in js_text and bool(_large_needle_soup) and len(_large_needle_soup.find_all('line')) >= 68 and {'N', 'E', 'S', 'O'}.issubset({t.get_text(strip=True) for t in _large_needle_soup.find_all('text')}))
 
 # ----------------------------------------------------------------------
 # 6. TESTS DE LIVRAISON SERVEUR HTTP (LOCAL) & STATIQUES
@@ -1071,6 +1073,75 @@ try:
                         window.state.map.doubleClickZoom.enabled() === true;
              """))
     sim_driver.execute_script("delete window._testZoomBeforeNorth;")
+
+    test_btn("Boussole Carte Tournée (+90°) : rotation horaire positive (+90deg), cap carte 270° O et capteur coupé",
+             lambda: sim_driver.execute_script("""
+                 window.toggleLargeCompass(true);
+                 window.state.map.setBearing(90);
+             """),
+             lambda: sim_driver.execute_script("""
+                 const fabIcon = document.getElementById('compass-fab-icon');
+                 const largeNeedle = document.getElementById('large-compass-needle');
+                 const capVal = document.getElementById('large-compass-cap-val');
+                 const subText = document.getElementById('large-compass-sub-text');
+                 return (fabIcon ? fabIcon.style.transform : '') === 'rotate(90deg)' &&
+                        (largeNeedle ? largeNeedle.style.transform : '') === 'rotate(90deg)' &&
+                        Boolean(capVal && capVal.textContent.includes('CAP CARTE • 270°') && capVal.textContent.includes('O (Ouest)')) &&
+                        Boolean(subText && subText.textContent.includes('Carte tournée')) &&
+                        window.state.compassActive === false;
+             """))
+
+    test_btn("Boussole Passage Nord (1° -> 359°) : plus court chemin (-1deg -> 1deg), jamais 360° et mode relatif distinct",
+             lambda: sim_driver.execute_script("""
+                 window.state.map.setBearing(0);
+                 window.updateCompassDisplay(1, 'magnetometer');
+                 window._angleAt1 = document.getElementById('large-compass-needle').style.transform;
+                 window.updateCompassDisplay(359, 'magnetometer');
+                 window._angleAt359 = document.getElementById('large-compass-needle').style.transform;
+                 window.updateCompassDisplay(359.8, 'magnetometer');
+                 window._capAt359_8 = document.getElementById('large-compass-cap-val').textContent;
+                 window.updateCompassDisplay(45, 'relative');
+             """),
+             lambda: sim_driver.execute_script("""
+                 const capRel = document.getElementById('large-compass-cap-val').textContent;
+                 const subRel = document.getElementById('large-compass-sub-text').textContent;
+                 const ok = window._angleAt1 === 'rotate(-1deg)' &&
+                            window._angleAt359 === 'rotate(1deg)' &&
+                            window._capAt359_8.includes('CAP 0°') &&
+                            !window._capAt359_8.includes('360°') &&
+                            capRel.includes('CAP REL. 45°') &&
+                            subRel.includes('Capteur relatif');
+                 delete window._angleAt1;
+                 delete window._angleAt359;
+                 delete window._capAt359_8;
+                 return ok;
+             """))
+
+    test_btn("Boussole Calcul 3D W3C : inclinaison verticale, mode paysage et coupure capteur à la fermeture",
+             lambda: sim_driver.execute_script("""
+                 window._w3cFlatEast = window.normalizeRoundedHeading(window.computeCompassHeadingFromOrientation(270, 0, 0, 0));
+                 window._w3cVert85East = window.normalizeRoundedHeading(window.computeCompassHeadingFromOrientation(270, 85, 0, 0));
+                 window._w3cVert95East = window.normalizeRoundedHeading(window.computeCompassHeadingFromOrientation(270, 95, 0, 0));
+                 window._w3cLand90North = window.normalizeRoundedHeading(window.computeCompassHeadingFromOrientation(90, 0, 0, 90));
+                 window._w3cLand90TiltEast = window.normalizeRoundedHeading(window.computeCompassHeadingFromOrientation(0, 0, -45, 90));
+                 window.toggleLargeCompass(false);
+             """),
+             lambda: sim_driver.execute_script("""
+                 const overlay = document.getElementById('large-compass-overlay');
+                 const ok = window._w3cFlatEast === 90 &&
+                            window._w3cVert85East === 90 &&
+                            window._w3cVert95East === 90 &&
+                            window._w3cLand90North === 0 &&
+                            window._w3cLand90TiltEast === 90 &&
+                            Boolean(overlay && overlay.classList.contains('hidden')) &&
+                            window.state.compassActive === false;
+                 delete window._w3cFlatEast;
+                 delete window._w3cVert85East;
+                 delete window._w3cVert95East;
+                 delete window._w3cLand90North;
+                 delete window._w3cLand90TiltEast;
+                 return ok;
+             """))
 
     # 10c. Validation Waypoints GPX (<wpt>) et Bouton Bascule WP (#btn-poi-wp)
     test_btn("Waypoints GPX (<wpt>) : Extraction et affichage automatique avec icônes et badge WP",

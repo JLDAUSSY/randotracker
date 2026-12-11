@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.27 (66) • Cache v149`,
+        `Version : v1.4.27 (66) • Cache v150`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -413,6 +413,7 @@ const state = {
   waypointLayers: new Map(),
   waypointsVisible: true,
   compassHeading: null,
+  compassSource: null,
   compassActive: false,
   mapBearing: 0,
   hasSentArrivalAnnouncement: false,
@@ -7065,8 +7066,8 @@ function startGpsWatch(useHighAccuracy = true) {
     state.myUser.accuracy = pos.coords.accuracy || 10;
     if (typeof pos.coords.heading === 'number' && !isNaN(pos.coords.heading) && pos.coords.heading >= 0) {
       state.myUser.heading = pos.coords.heading;
-      if (!compassListenerActive) {
-        updateCompassDisplay(Math.round(pos.coords.heading));
+      if (!compassListenerActive || compassLastHeading === null) {
+        updateCompassDisplay(Math.round(pos.coords.heading), 'gps');
       }
     }
 
@@ -11520,51 +11521,192 @@ window.recenterMapOnUser = recenterMapOnUser;
 // ============================================================================
 let compassListenerActive = false;
 let compassLastUpdateTime = 0;
-let compassLastHeading = -999;
+let compassLastHeading = null;
+let compassAbsoluteReceived = false;
+let compassFallbackTimer = null;
+let compassNoSensorTimer = null;
+let compassPermissionGranted = false;
+let compassFabDisplayAngle = null;
+let largeCompassDisplayAngle = null;
+
+/** Normalise un angle en degrés dans l'intervalle [0, 360). */
+function normalizeAngle360(deg) {
+  if (typeof deg !== 'number' || isNaN(deg)) return 0;
+  return ((deg % 360) + 360) % 360;
+}
+
+/** Arrondit un cap en degrés entiers strictement dans [0, 359] (jamais 360). */
+function normalizeRoundedHeading(deg) {
+  if (typeof deg !== 'number' || isNaN(deg)) return 0;
+  return ((Math.round(deg) % 360) + 360) % 360;
+}
+
+/** Plus court écart angulaire circulaire entre deux caps dans [0, 180]. */
+function angularDiffDeg(a, b) {
+  const d = Math.abs(normalizeAngle360(a) - normalizeAngle360(b));
+  return d > 180 ? 360 - d : d;
+}
+
+/** Calcule l'angle cumulé par plus court chemin pour éviter le tour complet 359° <-> 0°. */
+function computeShortestCumulativeAngle(currentAngle, targetAngleDeg) {
+  const targetMod = normalizeAngle360(targetAngleDeg);
+  if (typeof currentAngle !== 'number' || isNaN(currentAngle)) {
+    return targetMod > 180 ? targetMod - 360 : targetMod;
+  }
+  const currentMod = normalizeAngle360(currentAngle);
+  let delta = targetMod - currentMod;
+  if (delta > 180) delta -= 360;
+  if (delta < -180) delta += 360;
+  return currentAngle + delta;
+}
+
+/** Retourne l'angle de rotation actuel de l'écran en degrés [0, 360). */
+function getScreenOrientationAngle() {
+  if (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === 'number') {
+    return normalizeAngle360(window.screen.orientation.angle);
+  }
+  if (typeof window.orientation === 'number') {
+    return normalizeAngle360(window.orientation);
+  }
+  return 0;
+}
+
+/**
+ * Calcule le cap magnétique (0..360, sens horaire depuis le Nord) à partir
+ * des angles d'Euler W3C DeviceOrientation avec compensation d'inclinaison 3D et paysage.
+ */
+function computeCompassHeadingFromOrientation(alpha, beta, gamma, screenAngle = getScreenOrientationAngle()) {
+  if (typeof alpha !== 'number' || isNaN(alpha)) return null;
+  const saDeg = typeof screenAngle === 'number' && !isNaN(screenAngle) ? screenAngle : 0;
+  const bDeg = typeof beta === 'number' && !isNaN(beta) ? beta : 0;
+  const gDeg = typeof gamma === 'number' && !isNaN(gamma) ? gamma : 0;
+
+  const rad = Math.PI / 180;
+  const a = alpha * rad;
+  const b = bDeg * rad;
+  const g = gDeg * rad;
+  const s = saDeg * rad;
+
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const cb = Math.cos(b), sb = Math.sin(b);
+  const cg = Math.cos(g), sg = Math.sin(g);
+
+  // Matrice de rotation W3C Z-X'-Y'' : R = Rz(alpha) * Rx(beta) * Ry(gamma)
+  const r00 = ca * cg - sa * sb * sg;
+  const r10 = sa * cg + ca * sb * sg;
+  const r01 = -sa * cb;
+  const r11 = ca * cb;
+  const r02 = ca * sg + sa * sb * cg;
+  const r12 = sa * sg - ca * sb * cg;
+
+  const ux = Math.sin(s);
+  const uy = Math.cos(s);
+  const topE = r00 * ux + r01 * uy;
+  const topN = r10 * ux + r11 * uy;
+  const topHoriz = Math.hypot(topE, topN);
+
+  const camE = -r02;
+  const camN = -r12;
+  const camHoriz = Math.hypot(camE, camN);
+
+  let east, north;
+  if (topHoriz >= 0.35) {
+    east = topE;
+    north = topN;
+  } else if (camHoriz >= 0.1) {
+    // Téléphone tenu quasi vertical : la visée avant est l'axe caméra (-Z appareil)
+    east = camE;
+    north = camN;
+  } else {
+    return normalizeAngle360(360 - alpha + saDeg);
+  }
+
+  return normalizeAngle360(Math.atan2(east, north) * (180 / Math.PI));
+}
+
+function applyCompassTransform(el, targetAngleDeg, isLarge) {
+  if (!el) return;
+  const prev = isLarge ? largeCompassDisplayAngle : compassFabDisplayAngle;
+  const nextAngle = computeShortestCumulativeAngle(prev, targetAngleDeg);
+  if (isLarge) {
+    largeCompassDisplayAngle = nextAngle;
+    el.style.transformOrigin = '62px 62px';
+  } else {
+    compassFabDisplayAngle = nextAngle;
+    el.style.transformOrigin = '19px 19px';
+  }
+  const cleanAngle = Math.round(nextAngle * 100) / 100;
+  el.style.transform = `rotate(${cleanAngle}deg)`;
+}
+
+function clearCompassTimers() {
+  if (compassFallbackTimer) {
+    clearTimeout(compassFallbackTimer);
+    compassFallbackTimer = null;
+  }
+  if (compassNoSensorTimer) {
+    clearTimeout(compassNoSensorTimer);
+    compassNoSensorTimer = null;
+  }
+}
 
 function orientationHandler(e) {
   // 1. Couper le traitement si l'écran est en veille/arrière-plan ou en mode poche
   if (document.visibilityState === 'hidden' || state.isInPocketMode) return;
 
   const overlay = document.getElementById('large-compass-overlay');
-  const isLargeOpen = overlay && !overlay.classList.contains('hidden');
+  const isLargeOpen = !!(overlay && !overlay.classList.contains('hidden'));
 
-  // 2. Si la grande boussole n'est pas ouverte et que la carte n'est pas tournée :
-  // éteindre le capteur matériel pour préserver 100% de batterie
-  if (!isLargeOpen && (!state.mapBearing || Math.abs(state.mapBearing) < 0.5)) {
+  // 2. Si la grande boussole est fermée ou si la carte est tournée manuellement :
+  // couper le capteur matériel pour préserver la batterie
+  if (!isLargeOpen || isMapRotated()) {
     stopCompassListener();
     return;
   }
 
-  const now = Date.now();
-  // 3. Throttling adaptatif (Action 2) :
-  // - Si grande boussole ouverte : 10 Hz max (100ms)
-  // - Si carte tournée : 2 Hz max (500ms)
-  const minInterval = isLargeOpen ? 100 : 500;
-  if (now - compassLastUpdateTime < minInterval) return;
-
-  let heading = null;
-  if (typeof e.webkitCompassHeading === 'number') {
-    heading = e.webkitCompassHeading;
-  } else if (e.alpha !== null && e.alpha !== undefined) {
-    heading = (360 - e.alpha) % 360;
+  if (e.type === 'deviceorientationabsolute' && e.alpha !== null && e.alpha !== undefined) {
+    compassAbsoluteReceived = true;
+    if (compassFallbackTimer) {
+      clearTimeout(compassFallbackTimer);
+      compassFallbackTimer = null;
+    }
   }
-  if (heading === null || isNaN(heading)) return;
+  if (compassAbsoluteReceived && e.type === 'deviceorientation') {
+    return;
+  }
 
-  heading = Math.round(heading);
+  // 3. Throttling à 10 Hz max (100ms) lorsque la grande boussole est affichée
+  const now = Date.now();
+  if (now - compassLastUpdateTime < 100) return;
 
-  // 4. Seuil anti-gigue : 1.5° pour éviter de réveiller inutilement le rendu
-  const diff = Math.abs(heading - compassLastHeading);
-  if (diff < 1.5 && diff > 0.01) return;
+  let rawHeading = null;
+  let isAbsolute = false;
+  if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) {
+    rawHeading = normalizeAngle360(e.webkitCompassHeading + getScreenOrientationAngle());
+    isAbsolute = true;
+  } else if (e.alpha !== null && e.alpha !== undefined && !isNaN(e.alpha)) {
+    rawHeading = computeCompassHeadingFromOrientation(e.alpha, e.beta, e.gamma, getScreenOrientationAngle());
+    isAbsolute = (e.type === 'deviceorientationabsolute' || e.absolute === true);
+  }
+  if (rawHeading === null || isNaN(rawHeading)) return;
 
+  const heading = normalizeRoundedHeading(rawHeading);
+
+  // 4. Seuil anti-gigue circulaire (bloque aussi 0° et 1° lors du passage 359° <-> 0°)
+  if (compassLastHeading !== null && angularDiffDeg(heading, compassLastHeading) < 1.5) return;
+
+  if (compassNoSensorTimer) {
+    clearTimeout(compassNoSensorTimer);
+    compassNoSensorTimer = null;
+  }
   compassLastUpdateTime = now;
   compassLastHeading = heading;
-  updateCompassDisplay(heading);
+  updateCompassDisplay(heading, isAbsolute ? 'magnetometer' : 'relative');
 }
 
 function getCardinalDirection(heading) {
   if (typeof heading !== 'number' || isNaN(heading)) return '';
-  const normalized = ((heading % 360) + 360) % 360;
+  const normalized = normalizeAngle360(heading);
   if (normalized >= 337.5 || normalized < 22.5) return 'N (Nord)';
   if (normalized >= 22.5 && normalized < 67.5) return 'NE (Nord-Est)';
   if (normalized >= 67.5 && normalized < 112.5) return 'E (Est)';
@@ -11578,28 +11720,66 @@ function getCardinalDirection(heading) {
 window.getCardinalDirection = getCardinalDirection;
 
 function initCompassListener() {
+  const overlay = document.getElementById('large-compass-overlay');
+  const isLargeOpen = !!(overlay && !overlay.classList.contains('hidden'));
+  if (!isLargeOpen || isMapRotated()) return;
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function' && !compassPermissionGranted) {
+    return;
+  }
   if (compassListenerActive) return;
 
-  if ('ondeviceorientationabsolute' in window) {
-    window.addEventListener('deviceorientationabsolute', orientationHandler, true);
-    compassListenerActive = true;
-  } else if ('ondeviceorientation' in window) {
-    window.addEventListener('deviceorientation', orientationHandler, true);
-    compassListenerActive = true;
+  clearCompassTimers();
+  compassLastHeading = null;
+  compassAbsoluteReceived = false;
+
+  const hasAbs = ('ondeviceorientationabsolute' in window);
+  const hasRel = ('ondeviceorientation' in window);
+  if (!hasAbs && !hasRel) {
+    const subText = document.getElementById('large-compass-sub-text');
+    if (subText) subText.textContent = 'Nord carte • Capteur indisponible';
+    return;
   }
+
+  if (hasAbs) {
+    window.addEventListener('deviceorientationabsolute', orientationHandler, true);
+    if (hasRel) {
+      // Secours si le navigateur expose ondeviceorientationabsolute sans émettre d'événement valide
+      compassFallbackTimer = setTimeout(() => {
+        compassFallbackTimer = null;
+        if (compassListenerActive && !compassAbsoluteReceived) {
+          window.addEventListener('deviceorientation', orientationHandler, true);
+        }
+      }, 700);
+    }
+  } else {
+    window.addEventListener('deviceorientation', orientationHandler, true);
+  }
+
+  compassNoSensorTimer = setTimeout(() => {
+    compassNoSensorTimer = null;
+    const ov = document.getElementById('large-compass-overlay');
+    const stillOpen = !!(ov && !ov.classList.contains('hidden'));
+    if (stillOpen && !isMapRotated() && compassLastHeading === null && (!state.compassSource || state.compassSource === 'map')) {
+      const subText = document.getElementById('large-compass-sub-text');
+      if (subText) subText.textContent = 'Nord carte • Capteur indisponible';
+    }
+  }, 1500);
+
+  compassListenerActive = true;
+  state.compassActive = true;
 }
 window.initCompassListener = initCompassListener;
 
 function stopCompassListener() {
+  clearCompassTimers();
   if (!compassListenerActive) return;
 
-  if ('ondeviceorientationabsolute' in window) {
-    window.removeEventListener('deviceorientationabsolute', orientationHandler, true);
-  }
-  if ('ondeviceorientation' in window) {
-    window.removeEventListener('deviceorientation', orientationHandler, true);
-  }
+  window.removeEventListener('deviceorientationabsolute', orientationHandler, true);
+  window.removeEventListener('deviceorientation', orientationHandler, true);
   compassListenerActive = false;
+  compassLastHeading = null;
+  compassAbsoluteReceived = false;
+  state.compassActive = false;
 }
 window.stopCompassListener = stopCompassListener;
 
@@ -11614,7 +11794,7 @@ function getNorthAngleDelta(bearing) {
       ? state.map.getBearing()
       : (state.mapBearing || 0);
   }
-  const norm = ((b % 360) + 360) % 360;
+  const norm = normalizeAngle360(b);
   return Math.min(norm, 360 - norm);
 }
 
@@ -11625,37 +11805,59 @@ window.getNorthAngleDelta = getNorthAngleDelta;
 window.isMapRotated = isMapRotated;
 
 function updateCompassRotation(bearing) {
-  state.mapBearing = bearing || 0;
+  state.mapBearing = (typeof bearing === 'number' && !isNaN(bearing)) ? bearing : 0;
+  const normBearing = normalizeAngle360(state.mapBearing);
   const rotated = isMapRotated(state.mapBearing);
 
-  // Rotation de la petite boussole FAB pour pointer vers le Nord de la carte
-  const icon = document.getElementById('compass-fab-icon');
-  if (icon) {
-    icon.style.transformOrigin = '19px 19px';
-    icon.style.transform = `rotate(${-state.mapBearing}deg)`;
-  }
   const compassFab = document.getElementById('btn-map-compass');
   if (compassFab) {
     compassFab.classList.toggle('is-rotated', rotated);
   }
-  // Rotation de l'aiguille de la grande boussole détaillée (3 cm)
-  const largeNeedle = document.getElementById('large-compass-needle');
-  if (largeNeedle) {
-    largeNeedle.style.transform = `rotate(${-state.mapBearing}deg)`;
-  }
-  // Affichage dynamique de l'angle du Nord de la carte
-  const capVal = document.getElementById('large-compass-cap-val');
-  if (capVal) {
-    const normAngle = Math.round((360 - (state.mapBearing % 360)) % 360);
-    const card = getCardinalDirection(normAngle);
-    capVal.textContent = `NORD CARTE • ${normAngle}° ${card}`;
-  }
   const resetBtn = document.getElementById('btn-reset-map-north');
   if (resetBtn) {
-    if (rotated) {
-      resetBtn.classList.remove('hidden');
+    resetBtn.classList.toggle('hidden', !rotated);
+  }
+
+  const icon = document.getElementById('compass-fab-icon');
+  const largeNeedle = document.getElementById('large-compass-needle');
+  const capVal = document.getElementById('large-compass-cap-val');
+  const subText = document.getElementById('large-compass-sub-text');
+  const overlay = document.getElementById('large-compass-overlay');
+  const isLargeOpen = !!(overlay && !overlay.classList.contains('hidden'));
+
+  if (rotated) {
+    stopCompassListener();
+    // Rotation horaire positive : identique à leaflet-rotate.js (Nord carte pointe vers bearing)
+    applyCompassTransform(icon, normBearing, false);
+    applyCompassTransform(largeNeedle, normBearing, true);
+
+    const mapTopHeading = normalizeRoundedHeading(360 - normBearing);
+    if (capVal) {
+      const card = getCardinalDirection(mapTopHeading);
+      capVal.textContent = `CAP CARTE • ${mapTopHeading}° ${card}`;
+    }
+    if (subText) {
+      subText.textContent = 'Carte tournée • Pointe rouge = Nord';
+    }
+  } else {
+    const hasSensorApi = ('ondeviceorientationabsolute' in window) || ('ondeviceorientation' in window);
+    if (isLargeOpen && state.compassHeading !== null && state.compassSource && state.compassSource !== 'map') {
+      updateCompassDisplay(state.compassHeading, state.compassSource);
+    } else if (!isLargeOpen && state.compassSource === 'gps' && state.compassHeading !== null) {
+      updateCompassDisplay(state.compassHeading, 'gps');
     } else {
-      resetBtn.classList.add('hidden');
+      applyCompassTransform(icon, 0, false);
+      applyCompassTransform(largeNeedle, 0, true);
+      if (capVal) {
+        capVal.textContent = `NORD CARTE • 0° ${getCardinalDirection(0)}`;
+      }
+      if (subText) {
+        subText.textContent = hasSensorApi ? 'Pointe rouge = Nord ↑' : 'Nord carte • Capteur indisponible';
+      }
+    }
+
+    if (isLargeOpen && !compassListenerActive) {
+      initCompassListener();
     }
   }
 
@@ -11840,10 +12042,30 @@ let compassDragState = {
   pinchHandledTime: 0
 };
 
+function clampCompassDragPosition(rawX = compassDragState.currentX, rawY = compassDragState.currentY) {
+  const card = document.getElementById('large-compass-card');
+  const maxBoundX = Math.max(0, (window.innerWidth / 2) - 30);
+  const maxBoundY = Math.max(0, (window.innerHeight / 2) - 40);
+  const x = (typeof rawX === 'number' && !isNaN(rawX)) ? rawX : 0;
+  const y = (typeof rawY === 'number' && !isNaN(rawY)) ? rawY : 0;
+  compassDragState.currentX = Math.max(-maxBoundX, Math.min(maxBoundX, x));
+  compassDragState.currentY = Math.max(-maxBoundY, Math.min(maxBoundY, y));
+  if (card) {
+    card.style.transform = `translate3d(${compassDragState.currentX}px, ${compassDragState.currentY}px, 0)`;
+  }
+}
+
 function initLargeCompassInteractions() {
   const card = document.getElementById('large-compass-card');
   if (!card || card.dataset.interactionsInitialized) return;
   card.dataset.interactionsInitialized = 'true';
+
+  window.addEventListener('resize', function() {
+    const overlay = document.getElementById('large-compass-overlay');
+    if (overlay && !overlay.classList.contains('hidden')) {
+      clampCompassDragPosition();
+    }
+  });
 
   // --- 1. ZOOM CARTE VIA LA MOLETTE DE SOURIS SUR LA BOUSSOLE ---
   card.addEventListener('wheel', function(e) {
@@ -11884,11 +12106,7 @@ function initLargeCompassInteractions() {
     if (Math.hypot(rawX - compassDragState.currentX, rawY - compassDragState.currentY) > 5) {
       hasMouseMoved = true;
     }
-    const maxBoundX = (window.innerWidth / 2) - 30;
-    const maxBoundY = (window.innerHeight / 2) - 40;
-    compassDragState.currentX = Math.max(-maxBoundX, Math.min(maxBoundX, rawX));
-    compassDragState.currentY = Math.max(-maxBoundY, Math.min(maxBoundY, rawY));
-    card.style.transform = `translate3d(${compassDragState.currentX}px, ${compassDragState.currentY}px, 0)`;
+    clampCompassDragPosition(rawX, rawY);
   });
 
   window.addEventListener('mouseup', function(e) {
@@ -11941,11 +12159,7 @@ function initLargeCompassInteractions() {
       if (Math.hypot(rawX - compassDragState.currentX, rawY - compassDragState.currentY) > 5) {
         hasTouchMoved = true;
       }
-      const maxBoundX = (window.innerWidth / 2) - 30;
-      const maxBoundY = (window.innerHeight / 2) - 40;
-      compassDragState.currentX = Math.max(-maxBoundX, Math.min(maxBoundX, rawX));
-      compassDragState.currentY = Math.max(-maxBoundY, Math.min(maxBoundY, rawY));
-      card.style.transform = `translate3d(${compassDragState.currentX}px, ${compassDragState.currentY}px, 0)`;
+      clampCompassDragPosition(rawX, rawY);
     } else if (e.touches.length === 2 && initialPinchDistance) {
       // Zoom / Dézoom Leaflet dynamique
       e.preventDefault();
@@ -11975,9 +12189,10 @@ function initLargeCompassInteractions() {
       isTouchDragging = false;
       initialPinchDistance = null;
       card.classList.remove('is-dragging');
-      // Si tap simple sans déplacement (< 5px et < 350ms), fermer la boussole
+      // Si tap simple sans déplacement (< 5px et < 350ms), fermer la boussole sans propager un clic fantôme sur la carte
       if (wasDragging && !hasTouchMoved && (Date.now() - touchStartTime < 350)) {
         if (!e.target.closest('#btn-reset-map-north')) {
+          if (e.cancelable) e.preventDefault();
           toggleLargeCompass(false);
         }
       }
@@ -12001,13 +12216,13 @@ function toggleLargeCompass(forceShow) {
   if (show) {
     overlay.classList.remove('hidden');
     initLargeCompassInteractions();
-    const card = document.getElementById('large-compass-card');
-    if (card && compassDragState.currentX !== undefined && compassDragState.currentY !== undefined) {
-      card.style.transform = `translate3d(${compassDragState.currentX}px, ${compassDragState.currentY}px, 0)`;
-    }
-    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    clampCompassDragPosition();
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function' && !compassPermissionGranted) {
       DeviceOrientationEvent.requestPermission().then(response => {
-        if (response === 'granted') initCompassListener();
+        if (response === 'granted') {
+          compassPermissionGranted = true;
+          initCompassListener();
+        }
       }).catch(() => {});
     } else {
       initCompassListener();
@@ -12016,43 +12231,72 @@ function toggleLargeCompass(forceShow) {
     updateCompassRotation(currentBearing);
   } else {
     overlay.classList.add('hidden');
-    if (!isMapRotated()) {
-      stopCompassListener();
+    stopCompassListener();
+    if (state.compassSource === 'magnetometer' || state.compassSource === 'relative') {
+      state.compassHeading = null;
+      state.compassSource = null;
     }
+    const currentBearing = (state.map && typeof state.map.getBearing === 'function') ? state.map.getBearing() : (state.mapBearing || 0);
+    updateCompassRotation(currentBearing);
   }
 }
 window.toggleLargeCompass = toggleLargeCompass;
 
-function updateCompassDisplay(heading) {
-  state.compassHeading = heading;
+function updateCompassDisplay(heading, source = 'magnetometer') {
+  if (typeof heading !== 'number' || isNaN(heading)) return;
+  const normHeading = normalizeRoundedHeading(heading);
+  state.compassHeading = normHeading;
+  state.compassSource = source || 'magnetometer';
+
+  if (compassNoSensorTimer && state.compassSource !== 'map') {
+    clearTimeout(compassNoSensorTimer);
+    compassNoSensorTimer = null;
+  }
+
   // Si la carte n'est pas tournée par deux doigts, la petite et la grande boussole suivent le cap du téléphone
   if (!isMapRotated()) {
     const icon = document.getElementById('compass-fab-icon');
-    if (icon) {
-      icon.style.transformOrigin = '19px 19px';
-      icon.style.transform = `rotate(${-heading}deg)`;
-    }
     const largeNeedle = document.getElementById('large-compass-needle');
-    if (largeNeedle) {
-      largeNeedle.style.transform = `rotate(${-heading}deg)`;
-    }
+    applyCompassTransform(icon, -normHeading, false);
+    applyCompassTransform(largeNeedle, -normHeading, true);
+
     const capVal = document.getElementById('large-compass-cap-val');
     if (capVal) {
-      const card = getCardinalDirection(heading);
-      capVal.textContent = `CAP ${heading}° • ${card}`;
+      const card = getCardinalDirection(normHeading);
+      const prefix = state.compassSource === 'relative' ? 'CAP REL.' : 'CAP';
+      capVal.textContent = `${prefix} ${normHeading}° • ${card}`;
+    }
+    const subText = document.getElementById('large-compass-sub-text');
+    if (subText) {
+      if (state.compassSource === 'magnetometer') {
+        subText.textContent = 'Magnétomètre • Pointe rouge = Nord';
+      } else if (state.compassSource === 'relative') {
+        subText.textContent = 'Capteur relatif (non calibré Nord)';
+      } else if (state.compassSource === 'gps') {
+        subText.textContent = 'Cap GPS (marche) • Pointe rouge = Nord';
+      } else {
+        subText.textContent = 'Pointe rouge = Nord ↑';
+      }
     }
   }
 }
 window.updateCompassDisplay = updateCompassDisplay;
 
 function toggleMapCompass() {
-  // Clic sur la petite boussole : afficher la grande boussole de 3 cm de diamètre très détaillée
-  toggleLargeCompass(true);
+  // Clic sur la petite boussole : afficher / masquer la grande boussole transparente détaillée
+  toggleLargeCompass();
 }
 window.toggleMapCompass = toggleMapCompass;
 window.toggleLargeCompass = toggleLargeCompass;
 window.resetMapNorth = resetMapNorth;
 window.updateCompassRotation = updateCompassRotation;
+window.normalizeAngle360 = normalizeAngle360;
+window.normalizeRoundedHeading = normalizeRoundedHeading;
+window.angularDiffDeg = angularDiffDeg;
+window.computeShortestCumulativeAngle = computeShortestCumulativeAngle;
+window.computeCompassHeadingFromOrientation = computeCompassHeadingFromOrientation;
+window.getScreenOrientationAngle = getScreenOrientationAngle;
+window.clampCompassDragPosition = clampCompassDragPosition;
 
 // ============================================================================
 // GESTIONNAIRE DES REPÈRES & WAYPOINTS SUR LA CARTE (PARKING, SOURCE, DANGER...)
@@ -12527,7 +12771,10 @@ function bootApp() {
   try { loadRecordedTrackFromStorage(); } catch(e) { console.error('[Init RecordedTrack]', e); }
   try { syncNativeRecordedPoints(); } catch(e) { console.error('[Init NativeRecordedPoints]', e); }
   try { loadBatteryHistoryFromStorage(); } catch(e) { console.error('[Init BatteryHistory]', e); }
-  try { initCompassListener(); } catch(e) { console.error('[Init Compass]', e); }
+  const largeCompassInitEl = document.getElementById('large-compass-overlay');
+  if (largeCompassInitEl && !largeCompassInitEl.classList.contains('hidden')) {
+    try { initCompassListener(); } catch(e) { console.error('[Init Compass]', e); }
+  }
   try { deduplicateUsersByName(); } catch(e) { console.error('[Init Deduplicate]', e); }
   try { loadAnnouncementHistoryFromStorage(); } catch(e) { console.error('[Init Announcements]', e); }
   try { renderUsersList(); } catch(e) { console.error('[Init UsersList]', e); }

@@ -2054,6 +2054,12 @@ body.has-active-popup #city-search-container {
   transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.large-compass-rotor {
+  transform-origin: 62px 62px;
+  transform-box: view-box;
+  transition: transform 0.12s ease-out;
+}
+
 @media (max-height: 520px) {
   #map-fab-container,
   .map-fab-container {
