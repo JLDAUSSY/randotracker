@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.28 (67) • Cache v151`,
+        `Version : v1.4.28 (67) • Cache v152`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -380,6 +380,8 @@ const state = {
     lastPoint: null,
     lastNativePointAt: null,
     pendingSegmentBreak: false,
+    mode: 'self',
+    groupTracks: {},
     layer: null,
     startMarker: null
   },
@@ -1129,6 +1131,20 @@ function applyRoleUI() {
   }
   if (guestBanner) {
     guestBanner.classList.toggle('hidden', isOrg);
+  }
+  const recorderModeSelector = document.getElementById('recorder-mode-selector');
+  if (recorderModeSelector) {
+    recorderModeSelector.classList.toggle('hidden', !isOrg);
+  }
+  if (!isOrg && state.recording && state.recording.mode === 'group') {
+    state.recording.mode = 'self';
+  }
+  const recorderGroupSummary = document.getElementById('recorder-group-summary');
+  if (recorderGroupSummary && !isOrg) {
+    recorderGroupSummary.classList.add('hidden');
+  }
+  if (typeof updateRecorderUI === 'function') {
+    updateRecorderUI();
   }
 
   // Mettre à jour les marqueurs sur la carte et la liste
@@ -4125,9 +4141,149 @@ function renderTracksModalContent() {
 // ENREGISTREUR DE TRACE GPS EN DIRECT (TRACK RECORDER & EXPORT GPX 1.1)
 // ============================================================================
 const MAX_RECORDING_ACCURACY_METERS = 25;
+const MAX_GROUP_RECORDING_ACCURACY_METERS = 35;
+const GROUP_SEGMENT_GAP_MS = 180000; // 3 min de coupure réseau => nouveau <trkseg>
 const MAX_RECORDING_SPEED_KMH = 22;
 const RECORDING_ELE_HYSTERESIS_M = 4.0;
 let recorderTimerInterval = null;
+let lastGroupStorageSaveTime = 0;
+
+/** Retourne la liste des traces de groupe enregistrées (>= 1 point), triée par prénom. */
+function getRecordedGroupTrackList() {
+  const mapObj = (state.recording && state.recording.groupTracks && typeof state.recording.groupTracks === 'object')
+    ? state.recording.groupTracks
+    : {};
+  return Object.values(mapObj)
+    .filter(gt => gt && Array.isArray(gt.points) && gt.points.length > 0)
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'fr'));
+}
+
+/** Change le mode d'enregistrement ('self' ou 'group'). Mode 'group' réservé à l'Organisateur. */
+function setRecordingMode(mode) {
+  if (!state.recording) return;
+  if (mode === 'group' && !state.isOrganizer) {
+    state.recording.mode = 'self';
+    showToast('🔒 Mode Tout le groupe réservé à l\'Organisateur', 'info');
+    updateRecorderUI();
+    return;
+  }
+  state.recording.mode = (mode === 'group') ? 'group' : 'self';
+  if (state.recording.mode === 'group' && state.recording.isActive && !state.recording.isPaused) {
+    seedConnectedGroupTracks(false);
+  }
+  updateRecorderUI();
+  saveRecordedTrackToStorage();
+}
+
+/** Enregistre un point MQTT d'un autre randonneur (sans jamais dessiner de polyligne sur la carte). */
+function addPointToGroupRecordedTrack(user, options = {}) {
+  if (!state.isOrganizer || !state.recording || state.recording.mode !== 'group') return false;
+  if (!state.recording.isActive || state.recording.isPaused) return false;
+  if (!user || !user.id || (state.myUser && user.id === state.myUser.id)) return false;
+
+  const lat = Number(user.lat);
+  const lon = Number(user.lon);
+  if (isNaN(lat) || isNaN(lon) || (lat === 0 && lon === 0)) return false;
+
+  const acc = (typeof user.accuracy === 'number' && !isNaN(user.accuracy)) ? user.accuracy : null;
+  if (acc !== null && acc > MAX_GROUP_RECORDING_ACCURACY_METERS) return false;
+
+  if (!state.recording.groupTracks || typeof state.recording.groupTracks !== 'object') {
+    state.recording.groupTracks = {};
+  }
+  const existingKeys = Object.keys(state.recording.groupTracks);
+  if (!state.recording.groupTracks[user.id] && existingKeys.length >= (MAX_USERS - 1)) {
+    return false;
+  }
+
+  let entry = state.recording.groupTracks[user.id];
+  if (!entry) {
+    entry = {
+      id: user.id,
+      name: user.name || 'Marcheur',
+      color: user.color || '#38bdf8',
+      icon: user.icon || '🥾',
+      points: [],
+      totalDistance: 0,
+      eleGain: 0,
+      eleLoss: 0,
+      lastPoint: null,
+      pendingSegmentBreak: false
+    };
+    state.recording.groupTracks[user.id] = entry;
+  } else {
+    if (user.name) entry.name = user.name;
+    if (user.color) entry.color = user.color;
+    if (user.icon) entry.icon = user.icon;
+  }
+
+  const opts = (options && typeof options === 'object') ? options : {};
+  const ts = (typeof opts.timestamp === 'number' && !isNaN(opts.timestamp))
+    ? opts.timestamp
+    : ((typeof user.lastSeen === 'number' && !isNaN(user.lastSeen)) ? user.lastSeen : Date.now());
+  const prev = entry.lastPoint;
+  const isSegBreak = Boolean((opts.segBreak || entry.pendingSegmentBreak || (prev && (ts - prev.time) > GROUP_SEGMENT_GAP_MS)) && entry.points.length > 0);
+
+  if (prev && !isSegBreak) {
+    if (Math.abs(ts - (prev.time || 0)) < 1500) return false;
+    const distKm = calculateDistance(prev.lat, prev.lon, lat, lon);
+    const minStepKm = Math.max(0.004, acc !== null ? (acc * 0.45) / 1000 : 0.005);
+    if (distKm < minStepKm) return false;
+    const dtSec = (ts - (prev.time || ts)) / 1000;
+    if (dtSec > 0 && dtSec < 120 && (distKm / (dtSec / 3600)) > MAX_RECORDING_SPEED_KMH) return false;
+  }
+
+  const eleVal = (typeof user.ele === 'number' && !isNaN(user.ele)) ? Math.round(user.ele * 10) / 10 : null;
+  const pt = {
+    lat,
+    lon,
+    ele: eleVal,
+    rawEle: eleVal,
+    time: ts,
+    src: 'mqtt'
+  };
+  if (acc !== null) pt.acc = acc;
+  if (isSegBreak) {
+    pt.segBreak = true;
+  }
+  entry.pendingSegmentBreak = false;
+  entry.points.push(pt);
+
+  const recomputed = recomputeRecordedTrackMetrics(entry.points);
+  entry.points = recomputed.points;
+  entry.totalDistance = recomputed.totalDistance;
+  entry.eleGain = recomputed.eleGain;
+  entry.eleLoss = recomputed.eleLoss;
+  entry.lastPoint = recomputed.lastPoint;
+
+  updateRecorderUI();
+  const now = Date.now();
+  if (now - lastGroupStorageSaveTime >= 3000) {
+    lastGroupStorageSaveTime = now;
+    saveRecordedTrackToStorage();
+  }
+  return true;
+}
+
+/** Amorçage initial / reprise après pause de tous les randonneurs déjà connectés. */
+function seedConnectedGroupTracks(markSegmentBreak = false) {
+  if (!state.isOrganizer || !state.recording || state.recording.mode !== 'group') return;
+  if (markSegmentBreak && state.recording.groupTracks && typeof state.recording.groupTracks === 'object') {
+    Object.values(state.recording.groupTracks).forEach(entry => {
+      if (entry && Array.isArray(entry.points) && entry.points.length > 0) {
+        entry.pendingSegmentBreak = true;
+      }
+    });
+  }
+  const now = Date.now();
+  if (state.otherUsers && typeof state.otherUsers.values === 'function') {
+    for (const u of state.otherUsers.values()) {
+      if (u && (!u.lastSeen || (now - u.lastSeen < GROUP_SEGMENT_GAP_MS))) {
+        addPointToGroupRecordedTrack(u, { segBreak: markSegmentBreak });
+      }
+    }
+  }
+}
 
 /**
  * Estime l'ondulation du géoïde EGM96 (h_ellipsoïde - H_MSL, en mètres) en Europe de l'Ouest
@@ -4306,7 +4462,7 @@ function recomputeRecordedTrackMetrics(points) {
       ele: rawEleVal,
       rawEle: rawEleVal,
       time: Number(pt.time) || Date.now(),
-      src: pt.src === 'native' ? 'native' : 'web'
+      src: pt.src === 'native' ? 'native' : (pt.src === 'mqtt' ? 'mqtt' : 'web')
     };
     if (typeof pt.acc === 'number' && !isNaN(pt.acc)) item.acc = pt.acc;
     if (typeof mslFlag === 'boolean') item.msl = mslFlag;
@@ -4631,10 +4787,13 @@ function startTrackRecording() {
   }
 
   startRecorderTimer();
+  if (state.isOrganizer && state.recording.mode === 'group') {
+    seedConnectedGroupTracks(false);
+  }
   updateRecorderUI();
   saveRecordedTrackToStorage();
   syncNativeRecordingState();
-  showToast('🔴 Enregistrement de trace démarré', 'success');
+  showToast(state.isOrganizer && state.recording.mode === 'group' ? '🔴 Enregistrement du groupe démarré' : '🔴 Enregistrement de trace démarré', 'success');
 }
 
 function pauseTrackRecording() {
@@ -4665,6 +4824,9 @@ function resumeTrackRecording() {
   }
 
   startRecorderTimer();
+  if (state.isOrganizer && state.recording.mode === 'group') {
+    seedConnectedGroupTracks(true);
+  }
   updateRecorderUI();
   saveRecordedTrackToStorage();
   syncNativeRecordingState();
@@ -4817,6 +4979,48 @@ function updateRecorderUI() {
   const numWpt = (Array.isArray(state.waypoints)) ? state.waypoints.length : 0;
   const totalDist = rec.totalDistance || 0;
   const totalEle = rec.eleGain || 0;
+  const isOrg = Boolean(state.isOrganizer);
+  const isGroupMode = Boolean(isOrg && rec.mode === 'group');
+  const groupEntries = isOrg ? getRecordedGroupTrackList() : [];
+  const hasGroupPts = groupEntries.length > 0;
+  const exportableHikersCount = (numPoints > 0 ? 1 : 0) + (isGroupMode ? groupEntries.length : 0);
+
+  // Sélecteur Solo / Groupe (Organisateur uniquement)
+  const modeSelector = document.getElementById('recorder-mode-selector');
+  const modeSelfBtn = document.getElementById('btn-recorder-mode-self');
+  const modeGroupBtn = document.getElementById('btn-recorder-mode-group');
+  const groupCountEl = document.getElementById('recorder-group-connected-count');
+  const groupSummaryEl = document.getElementById('recorder-group-summary');
+  const connectedCount = 1 + (state.otherUsers ? state.otherUsers.size : 0);
+  if (modeSelector) modeSelector.classList.toggle('hidden', !isOrg);
+  if (groupCountEl) groupCountEl.textContent = String(connectedCount);
+  if (modeSelfBtn && modeGroupBtn) {
+    modeSelfBtn.className = !isGroupMode
+      ? 'py-1.5 px-2 rounded-lg bg-rose-600 text-white font-black text-[11px] flex items-center justify-center gap-1 transition cursor-pointer'
+      : 'py-1.5 px-2 rounded-lg bg-transparent text-slate-300 hover:text-white font-black text-[11px] flex items-center justify-center gap-1 transition cursor-pointer';
+    modeGroupBtn.className = isGroupMode
+      ? 'py-1.5 px-2 rounded-lg bg-sky-600 text-white font-black text-[11px] flex items-center justify-center gap-1 transition cursor-pointer'
+      : 'py-1.5 px-2 rounded-lg bg-transparent text-slate-300 hover:text-white font-black text-[11px] flex items-center justify-center gap-1 transition cursor-pointer';
+  }
+  if (groupSummaryEl) {
+    if (isGroupMode && (rec.isActive || hasGroupPts || numPoints > 0)) {
+      const rows = [];
+      const myNameSafe = escapeXml((state.myUser && state.myUser.name) || 'Moi');
+      const myColor = (state.myUser && state.myUser.color) || '#f43f5e';
+      rows.push(`<div class="flex items-center justify-between text-[11px] px-1.5 py-1 rounded-lg bg-slate-800/80"><span class="flex items-center gap-1.5 min-w-0 font-bold text-white"><span class="inline-block w-2.5 h-2.5 rounded-full shrink-0" style="background:${myColor}"></span><span class="truncate">${myNameSafe} (Moi)</span></span><span class="font-mono text-[10px] text-slate-300 shrink-0">${totalDist.toFixed(2)} km • +${Math.round(totalEle)}m • ${numPoints} pt${numPoints > 1 ? 's' : ''}</span></div>`);
+      groupEntries.forEach(gt => {
+        const gName = escapeXml(gt.name || 'Marcheur');
+        const gColor = gt.color || '#38bdf8';
+        const gPts = gt.points.length;
+        rows.push(`<div class="flex items-center justify-between text-[11px] px-1.5 py-1 rounded-lg bg-slate-800/60"><span class="flex items-center gap-1.5 min-w-0 font-bold text-slate-200"><span class="inline-block w-2.5 h-2.5 rounded-full shrink-0" style="background:${gColor}"></span><span class="truncate">${gName}</span></span><span class="font-mono text-[10px] text-sky-300 shrink-0">${(gt.totalDistance || 0).toFixed(2)} km • +${Math.round(gt.eleGain || 0)}m • ${gPts} pt${gPts > 1 ? 's' : ''}</span></div>`);
+      });
+      groupSummaryEl.innerHTML = rows.join('');
+      groupSummaryEl.classList.remove('hidden');
+    } else {
+      groupSummaryEl.classList.add('hidden');
+      groupSummaryEl.innerHTML = '';
+    }
+  }
 
   if (timeEl) timeEl.textContent = timeStr;
   if (distEl) distEl.textContent = `${totalDist.toFixed(2)} km`;
@@ -4840,7 +5044,7 @@ function updateRecorderUI() {
     if (statusDot) {
       statusDot.className = 'inline-block w-3 h-3 rounded-full bg-slate-500';
     }
-    if (statusTitle) statusTitle.textContent = (numPoints > 0 || numWpt > 0) ? 'Trace / Repères en mémoire' : 'Enregistreur de trace';
+    if (statusTitle) statusTitle.textContent = (numPoints > 0 || numWpt > 0 || (isGroupMode && hasGroupPts)) ? (isGroupMode && hasGroupPts ? `Traces groupe (${Math.max(1, exportableHikersCount)})` : 'Trace / Repères en mémoire') : 'Enregistreur de trace';
     if (startBtn) {
       startBtn.classList.remove('hidden');
       if (startIcon) startIcon.textContent = '▶️';
@@ -4875,7 +5079,7 @@ function updateRecorderUI() {
     if (statusDot) {
       statusDot.className = 'inline-block w-3 h-3 rounded-full bg-rose-500 animate-pulse';
     }
-    if (statusTitle) statusTitle.textContent = 'Enregistrement actif';
+    if (statusTitle) statusTitle.textContent = isGroupMode ? `Enregistrement groupe (${Math.max(1, exportableHikersCount)})` : 'Enregistrement actif';
     if (startBtn) startBtn.classList.add('hidden');
     if (pauseBtn) pauseBtn.classList.remove('hidden');
     if (stopBtn) stopBtn.classList.remove('hidden');
@@ -4887,15 +5091,21 @@ function updateRecorderUI() {
   }
 
   // Affichage export / effacer
+  const exportLabelEl = document.getElementById('btn-recorder-export-label');
+  if (exportLabelEl) {
+    exportLabelEl.textContent = (isGroupMode && hasGroupPts)
+      ? `💾 Exporter les GPX (${Math.max(1, exportableHikersCount)})`
+      : '💾 Exporter GPX';
+  }
   if (exportBtn) {
-    if (numPoints > 0 || numWpt > 0) {
+    if (numPoints > 0 || numWpt > 0 || (isGroupMode && hasGroupPts)) {
       exportBtn.classList.remove('hidden');
     } else {
       exportBtn.classList.add('hidden');
     }
   }
   if (resetBtn) {
-    if (numPoints > 0) {
+    if (numPoints > 0 || (isGroupMode && hasGroupPts)) {
       resetBtn.classList.remove('hidden');
     } else {
       resetBtn.classList.add('hidden');
@@ -4908,15 +5118,15 @@ function updateRecorderUI() {
       livePill.classList.remove('hidden');
       if (rec.isPaused) {
         livePill.className = 'absolute bottom-16 left-3 z-20 px-3 py-2 rounded-2xl bg-amber-950/95 hover:bg-amber-900 text-amber-300 hover:text-white font-black text-xs flex items-center gap-2 border-2 border-amber-500 shadow-2xl backdrop-blur-md transition active:scale-95 cursor-pointer';
-        if (livePillText) livePillText.textContent = `PAUSE ${totalDist.toFixed(2)} km`;
+        if (livePillText) livePillText.textContent = isGroupMode ? `PAUSE GROUPE (${Math.max(1, exportableHikersCount)})` : `PAUSE ${totalDist.toFixed(2)} km`;
       } else {
         livePill.className = 'absolute bottom-16 left-3 z-20 px-3 py-2 rounded-2xl bg-rose-950/95 hover:bg-rose-900 text-rose-300 hover:text-white font-black text-xs flex items-center gap-2 border-2 border-rose-500 shadow-2xl backdrop-blur-md transition active:scale-95 cursor-pointer animate-pulse';
-        if (livePillText) livePillText.textContent = `REC ${totalDist.toFixed(2)} km`;
+        if (livePillText) livePillText.textContent = isGroupMode ? `REC GROUPE (${Math.max(1, exportableHikersCount)}) • ${totalDist.toFixed(2)} km` : `REC ${totalDist.toFixed(2)} km`;
       }
-    } else if (numPoints > 0) {
+    } else if (numPoints > 0 || (isGroupMode && hasGroupPts)) {
       livePill.classList.remove('hidden');
       livePill.className = 'absolute bottom-16 left-3 z-20 px-3 py-2 rounded-2xl bg-slate-900/95 hover:bg-slate-800 text-rose-400 hover:text-white font-black text-xs flex items-center gap-2 border-2 border-rose-500/60 shadow-2xl backdrop-blur-md transition active:scale-95 cursor-pointer';
-      if (livePillText) livePillText.textContent = `TRACE ${totalDist.toFixed(2)} km`;
+      if (livePillText) livePillText.textContent = (isGroupMode && hasGroupPts) ? `GROUPE (${Math.max(1, exportableHikersCount)}) • ${totalDist.toFixed(2)} km` : `TRACE ${totalDist.toFixed(2)} km`;
     } else {
       livePill.classList.add('hidden');
     }
@@ -4940,6 +5150,110 @@ function escapeXml(str) {
     .replace(/'/g, '&apos;');
 }
 
+function sanitizeGpxFilePart(str, fallback = 'Rando') {
+  const cleaned = String(str || '').replace(/[/\\?%*:|"<>]/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned || fallback;
+}
+
+function buildSingleGpx11Xml({ fileName, trackTitle, authorName, points, totalDistance, eleGain, waypoints, now }) {
+  const safeNow = now || new Date();
+  let xml = `<?xml version="1.0" encoding="UTF-8"?>\n`;
+  xml += `<gpx version="1.1" creator="RandoTracker - https://randotracker.jldaussy.fr"\n`;
+  xml += `  xmlns="http://www.topografix.com/GPX/1/1"\n`;
+  xml += `  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n`;
+  xml += `  xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">\n`;
+  xml += `  <metadata>\n`;
+  xml += `    <name>${escapeXml(String(fileName || 'trace.gpx').replace('.gpx', ''))}</name>\n`;
+  xml += `    <time>${safeNow.toISOString()}</time>\n`;
+  xml += `  </metadata>\n`;
+
+  // 1. Insertion des Waypoints créés (<wpt>) conformément au schéma officiel GPX 1.1
+  if (Array.isArray(waypoints) && waypoints.length > 0) {
+    for (let i = 0; i < waypoints.length; i++) {
+      const wpt = waypoints[i];
+      if (wpt.lat === null || wpt.lon === null || isNaN(wpt.lat) || isNaN(wpt.lon)) continue;
+      const latStr = Number(wpt.lat).toFixed(6);
+      const lonStr = Number(wpt.lon).toFixed(6);
+      xml += `  <wpt lat="${latStr}" lon="${lonStr}">\n`;
+      if (typeof wpt.ele === 'number' && !isNaN(wpt.ele) && wpt.ele > 0) {
+        xml += `    <ele>${Number(wpt.ele).toFixed(1)}</ele>\n`;
+      }
+      if (wpt.time) {
+        xml += `    <time>${new Date(wpt.time).toISOString()}</time>\n`;
+      }
+      const rawName = wpt.name || 'Repère';
+      const cleanName = (wpt.icon && !rawName.includes(wpt.icon)) ? `${wpt.icon} ${rawName}` : rawName;
+      xml += `    <name>${escapeXml(cleanName)}</name>\n`;
+
+      const descParts = [];
+      if (wpt.cityName) descParts.push(`Commune : ${wpt.cityName}`);
+      if (wpt.author) descParts.push(`Auteur : ${wpt.author}`);
+      if (descParts.length > 0) {
+        const descText = escapeXml(descParts.join(' - '));
+        xml += `    <desc>${descText}</desc>\n`;
+        xml += `    <cmt>${descText}</cmt>\n`;
+      }
+
+      let sym = 'Waypoint';
+      if (wpt.icon === '💧') sym = 'Water Source';
+      else if (wpt.icon === '☕') sym = 'Restaurant';
+      else if (wpt.icon === '🏕️' || wpt.icon === '⛺') sym = 'Campground';
+      else if (wpt.icon === '⚠️') sym = 'Danger Area';
+      else if (wpt.icon === '📸') sym = 'Scenic Area';
+      else if (wpt.icon === '⛰️') sym = 'Summit';
+      else if (wpt.icon === '🥾') sym = 'Trailhead';
+      else if (wpt.icon === '🚻') sym = 'Restroom';
+      else if (wpt.icon) sym = 'Flag';
+      xml += `    <sym>${sym}</sym>\n`;
+      xml += `    <type>Waypoint</type>\n`;
+      xml += `  </wpt>\n`;
+    }
+  }
+
+  // 2. Insertion du tracé GPS enregistré (<trk>)
+  if (Array.isArray(points) && points.length > 0) {
+    xml += `  <trk>\n`;
+    xml += `    <name>${escapeXml(trackTitle)}</name>\n`;
+    const wptCountStr = (Array.isArray(waypoints) && waypoints.length > 0) ? ` (${waypoints.length} repère(s))` : '';
+    xml += `    <desc>Trace enregistrée par ${escapeXml(authorName || 'Randonneur')} avec RandoTracker (${(totalDistance || 0).toFixed(2)} km, +${Math.round(eleGain || 0)}m)${escapeXml(wptCountStr)}</desc>\n`;
+    xml += `    <type>Hiking</type>\n`;
+    xml += `    <trkseg>\n`;
+
+    for (let i = 0; i < points.length; i++) {
+      const pt = points[i];
+      if (pt.segBreak && i > 0) {
+        xml += `    </trkseg>\n`;
+        xml += `    <trkseg>\n`;
+      }
+      const latStr = Number(pt.lat).toFixed(6);
+      const lonStr = Number(pt.lon).toFixed(6);
+      xml += `      <trkpt lat="${latStr}" lon="${lonStr}">\n`;
+      if (typeof pt.ele === 'number' && !isNaN(pt.ele)) {
+        xml += `        <ele>${pt.ele.toFixed(1)}</ele>\n`;
+      }
+      const ptIso = pt.time ? new Date(pt.time).toISOString() : safeNow.toISOString();
+      xml += `        <time>${ptIso}</time>\n`;
+      xml += `      </trkpt>\n`;
+    }
+
+    xml += `    </trkseg>\n`;
+    xml += `  </trk>\n`;
+  }
+
+  xml += `</gpx>\n`;
+  return xml;
+}
+
+function encodeUtf8ToBase64(text) {
+  const utf8Bytes = new TextEncoder().encode(text);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < utf8Bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, utf8Bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 async function exportRecordedGpx(options = {}) {
   syncNativeRecordedPoints();
   if (state.recording && Array.isArray(state.recording.points) && state.recording.points.length > 0) {
@@ -4952,8 +5266,10 @@ async function exportRecordedGpx(options = {}) {
   }
   const points = (state.recording && Array.isArray(state.recording.points)) ? state.recording.points : [];
   const waypoints = Array.isArray(state.waypoints) ? state.waypoints : [];
+  const isGroupExport = Boolean(state.isOrganizer && state.recording && state.recording.mode === 'group');
+  const groupEntries = isGroupExport ? getRecordedGroupTrackList() : [];
 
-  if (points.length === 0 && waypoints.length === 0) {
+  if (points.length === 0 && waypoints.length === 0 && groupEntries.length === 0) {
     showToast('Aucun point ni repère à exporter', 'info');
     return;
   }
@@ -4974,13 +5290,145 @@ async function exportRecordedGpx(options = {}) {
     try {
       rawCity = await fetchCityName(points[0].lat, points[0].lon);
     } catch (e) {}
+  } else if (groupEntries.length > 0 && groupEntries[0].points.length > 0) {
+    try {
+      rawCity = await fetchCityName(groupEntries[0].points[0].lat, groupEntries[0].points[0].lon);
+    } catch (e) {}
   }
   if (!rawCity && waypoints.length > 0 && waypoints[0].cityName) {
     rawCity = waypoints[0].cityName;
   }
-  const cleanCity = (rawCity || 'Rando').replace(/[/\\?%*:|"<>]/g, '').trim();
+  const cleanCity = sanitizeGpxFilePart(rawCity, 'Rando');
 
-  // Distance et Dénivelé
+  // --- EXPORT GROUPE EN 1 CLIC : 1 FICHIER .GPX PAR MARCHEUR ---
+  if (isGroupExport && groupEntries.length > 0) {
+    const usedNames = new Map();
+    const reserveUniqueName = (rawName) => {
+      const base = sanitizeGpxFilePart(rawName, 'Marcheur');
+      const key = base.toLowerCase();
+      const count = (usedNames.get(key) || 0) + 1;
+      usedNames.set(key, count);
+      return count === 1 ? base : `${base} (${count})`;
+    };
+
+    const gpxItems = [];
+    if (points.length > 0 || waypoints.length > 0) {
+      const myName = reserveUniqueName((state.myUser && state.myUser.name) || 'Organisateur');
+      const myDist = (state.recording && typeof state.recording.totalDistance === 'number') ? state.recording.totalDistance : 0;
+      const myGain = (state.recording && typeof state.recording.eleGain === 'number') ? Math.round(state.recording.eleGain) : 0;
+      const myEleStr = myGain > 0 ? `+${myGain}m` : `${myGain}m`;
+      const myFileName = `${timestampStr} - ${myName} - ${cleanCity} - ${myDist.toFixed(1)}km - ${myEleStr}.gpx`;
+      const myTitle = `${myName} - ${cleanCity} - ${myDist.toFixed(1)}km - ${myEleStr}`;
+      const gpxXml = buildSingleGpx11Xml({
+        fileName: myFileName,
+        trackTitle: myTitle,
+        authorName: myName,
+        points,
+        totalDistance: myDist,
+        eleGain: myGain,
+        waypoints,
+        now
+      });
+      gpxItems.push({ fileName: myFileName, xml: gpxXml });
+    }
+
+    for (const gt of groupEntries) {
+      try {
+        await recalibrateRecordedTrackWithIgnMnt(gt.points, options);
+      } catch (e) {}
+      const recomputed = recomputeRecordedTrackMetrics(gt.points);
+      gt.points = recomputed.points;
+      gt.totalDistance = recomputed.totalDistance;
+      gt.eleGain = recomputed.eleGain;
+      gt.eleLoss = recomputed.eleLoss;
+      gt.lastPoint = recomputed.lastPoint;
+
+      const hikerName = reserveUniqueName(gt.name || 'Marcheur');
+      const hDist = gt.totalDistance || 0;
+      const hGain = Math.round(gt.eleGain || 0);
+      const hEleStr = hGain > 0 ? `+${hGain}m` : `${hGain}m`;
+      const hFileName = `${timestampStr} - ${hikerName} - ${cleanCity} - ${hDist.toFixed(1)}km - ${hEleStr}.gpx`;
+      const hTitle = `${hikerName} - ${cleanCity} - ${hDist.toFixed(1)}km - ${hEleStr}`;
+      const gpxXml = buildSingleGpx11Xml({
+        fileName: hFileName,
+        trackTitle: hTitle,
+        authorName: hikerName,
+        points: gt.points,
+        totalDistance: hDist,
+        eleGain: hGain,
+        waypoints,
+        now
+      });
+      gpxItems.push({ fileName: hFileName, xml: gpxXml });
+    }
+    saveRecordedTrackToStorage();
+
+    // 1. Android natif : enregistrement direct de tous les fichiers dans Téléchargements
+    if (window.AndroidBridge && typeof window.AndroidBridge.saveFileToDownloads === 'function') {
+      try {
+        for (const item of gpxItems) {
+          window.AndroidBridge.saveFileToDownloads(encodeUtf8ToBase64(item.xml), item.fileName, 'application/gpx+xml');
+        }
+        showToast(`✅ ${gpxItems.length} fichiers GPX enregistrés dans Téléchargements`, 'success');
+        return;
+      } catch (err) {
+        console.warn('[GPX Group Export Native]', err);
+      }
+    }
+
+    // 2. Web Share API multi-fichiers
+    let sharedGroup = false;
+    if (navigator.canShare) {
+      try {
+        const files = gpxItems.map(item => new File([new Blob([item.xml], { type: 'application/gpx+xml;charset=utf-8' })], item.fileName, { type: 'application/gpx+xml' }));
+        if (navigator.canShare({ files })) {
+          await navigator.share({
+            files,
+            title: `Traces GPX Groupe (${gpxItems.length}) - ${timestampStr}`,
+            text: `Voici les ${gpxItems.length} traces GPX enregistrées avec RandoTracker (${cleanCity}).`
+          });
+          sharedGroup = true;
+          showToast(`✅ ${gpxItems.length} fichiers GPX partagés avec succès !`, 'success');
+        }
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        console.warn('[GPX Group Export Share]', e);
+      }
+    }
+
+    // 3. Fallback navigateur Desktop : téléchargements successifs espacés de 300ms
+    if (!sharedGroup) {
+      try {
+        gpxItems.forEach((item, idx) => {
+          setTimeout(() => {
+            try {
+              const octetBlob = new Blob([item.xml], { type: 'application/octet-stream' });
+              const url = URL.createObjectURL(octetBlob);
+              const a = document.createElement('a');
+              a.style.display = 'none';
+              a.href = url;
+              a.download = item.fileName;
+              document.body.appendChild(a);
+              a.click();
+              setTimeout(() => {
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+              }, 1500);
+            } catch (err) {
+              console.error('[GPX Group Download Item]', err);
+            }
+          }, idx * 300);
+        });
+        showToast(`✅ Export lancé : ${gpxItems.length} fichiers GPX dans Téléchargements`, 'success');
+      } catch (e) {
+        console.error('[GPX Group Export Download]', e);
+        showToast('Erreur lors du téléchargement des fichiers GPX', 'error');
+      }
+    }
+    return;
+  }
+
+  // --- EXPORT SOLO (COMPORTEMENT INCHANGÉ) ---
   const totalDist = (state.recording && typeof state.recording.totalDistance === 'number') ? state.recording.totalDistance : 0;
   const distStr = `${totalDist.toFixed(1)}km`;
   const eleGain = (state.recording && typeof state.recording.eleGain === 'number') ? Math.round(state.recording.eleGain) : 0;
@@ -4989,92 +5437,16 @@ async function exportRecordedGpx(options = {}) {
   const fileName = `${timestampStr} - ${cleanCity} - ${distStr} - ${eleStr}.gpx`;
   const trackTitle = `${cleanCity} - ${distStr} - ${eleStr}`;
 
-  let gpxXml = `<?xml version="1.0" encoding="UTF-8"?>\n`;
-  gpxXml += `<gpx version="1.1" creator="RandoTracker - https://randotracker.jldaussy.fr"\n`;
-  gpxXml += `  xmlns="http://www.topografix.com/GPX/1/1"\n`;
-  gpxXml += `  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n`;
-  gpxXml += `  xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">\n`;
-  gpxXml += `  <metadata>\n`;
-  gpxXml += `    <name>${escapeXml(fileName.replace('.gpx', ''))}</name>\n`;
-  gpxXml += `    <time>${now.toISOString()}</time>\n`;
-  gpxXml += `  </metadata>\n`;
-
-  // 1. Insertion des Waypoints créés (<wpt>) conformément au schéma officiel GPX 1.1
-  if (waypoints.length > 0) {
-    for (let i = 0; i < waypoints.length; i++) {
-      const wpt = waypoints[i];
-      if (wpt.lat === null || wpt.lon === null || isNaN(wpt.lat) || isNaN(wpt.lon)) continue;
-      const latStr = Number(wpt.lat).toFixed(6);
-      const lonStr = Number(wpt.lon).toFixed(6);
-      gpxXml += `  <wpt lat="${latStr}" lon="${lonStr}">\n`;
-      if (typeof wpt.ele === 'number' && !isNaN(wpt.ele) && wpt.ele > 0) {
-        gpxXml += `    <ele>${Number(wpt.ele).toFixed(1)}</ele>\n`;
-      }
-      if (wpt.time) {
-        const wptIso = new Date(wpt.time).toISOString();
-        gpxXml += `    <time>${wptIso}</time>\n`;
-      }
-      const rawName = wpt.name || 'Repère';
-      const cleanName = (wpt.icon && !rawName.includes(wpt.icon)) ? `${wpt.icon} ${rawName}` : rawName;
-      gpxXml += `    <name>${escapeXml(cleanName)}</name>\n`;
-
-      const descParts = [];
-      if (wpt.cityName) descParts.push(`Commune : ${wpt.cityName}`);
-      if (wpt.author) descParts.push(`Auteur : ${wpt.author}`);
-      if (descParts.length > 0) {
-        const descText = escapeXml(descParts.join(' - '));
-        gpxXml += `    <desc>${descText}</desc>\n`;
-        gpxXml += `    <cmt>${descText}</cmt>\n`;
-      }
-
-      // Symbole standardisé pour récepteurs GPS (Garmin, TwoNav, etc.)
-      let sym = 'Waypoint';
-      if (wpt.icon === '💧') sym = 'Water Source';
-      else if (wpt.icon === '☕') sym = 'Restaurant';
-      else if (wpt.icon === '🏕️' || wpt.icon === '⛺') sym = 'Campground';
-      else if (wpt.icon === '⚠️') sym = 'Danger Area';
-      else if (wpt.icon === '📸') sym = 'Scenic Area';
-      else if (wpt.icon === '⛰️') sym = 'Summit';
-      else if (wpt.icon === '🥾') sym = 'Trailhead';
-      else if (wpt.icon === '🚻') sym = 'Restroom';
-      else if (wpt.icon) sym = 'Flag';
-      gpxXml += `    <sym>${sym}</sym>\n`;
-      gpxXml += `    <type>Waypoint</type>\n`;
-      gpxXml += `  </wpt>\n`;
-    }
-  }
-
-  // 2. Insertion du tracé GPS enregistré (<trk>)
-  if (points.length > 0) {
-    gpxXml += `  <trk>\n`;
-    gpxXml += `    <name>${escapeXml(trackTitle)}</name>\n`;
-    const wptCountStr = waypoints.length > 0 ? ` (${waypoints.length} repère(s))` : '';
-    gpxXml += `    <desc>Trace enregistrée par ${escapeXml((state.myUser && state.myUser.name) || 'Randonneur')} avec RandoTracker (${(state.recording.totalDistance || 0).toFixed(2)} km, +${Math.round(state.recording.eleGain || 0)}m)${escapeXml(wptCountStr)}</desc>\n`;
-    gpxXml += `    <type>Hiking</type>\n`;
-    gpxXml += `    <trkseg>\n`;
-
-    for (let i = 0; i < points.length; i++) {
-      const pt = points[i];
-      if (pt.segBreak && i > 0) {
-        gpxXml += `    </trkseg>\n`;
-        gpxXml += `    <trkseg>\n`;
-      }
-      const latStr = Number(pt.lat).toFixed(6);
-      const lonStr = Number(pt.lon).toFixed(6);
-      gpxXml += `      <trkpt lat="${latStr}" lon="${lonStr}">\n`;
-      if (typeof pt.ele === 'number' && !isNaN(pt.ele)) {
-        gpxXml += `        <ele>${pt.ele.toFixed(1)}</ele>\n`;
-      }
-      const ptIso = pt.time ? new Date(pt.time).toISOString() : now.toISOString();
-      gpxXml += `        <time>${ptIso}</time>\n`;
-      gpxXml += `      </trkpt>\n`;
-    }
-
-    gpxXml += `    </trkseg>\n`;
-    gpxXml += `  </trk>\n`;
-  }
-
-  gpxXml += `</gpx>\n`;
+  const gpxXml = buildSingleGpx11Xml({
+    fileName,
+    trackTitle,
+    authorName: (state.myUser && state.myUser.name) || 'Randonneur',
+    points,
+    totalDistance: totalDist,
+    eleGain,
+    waypoints,
+    now
+  });
 
   const blob = new Blob([gpxXml], { type: 'application/gpx+xml;charset=utf-8' });
   const wptTextSummary = waypoints.length > 0 ? ` et ${waypoints.length} repère(s)` : '';
@@ -5082,14 +5454,7 @@ async function exportRecordedGpx(options = {}) {
   // 1. Si on est dans l'appli Android native avec le pont Java : envoi DIRECT dans Téléchargements via MediaStore
   if (window.AndroidBridge && typeof window.AndroidBridge.saveFileToDownloads === 'function') {
     try {
-      const utf8Bytes = new TextEncoder().encode(gpxXml);
-      let binary = '';
-      const chunkSize = 0x8000;
-      for (let i = 0; i < utf8Bytes.length; i += chunkSize) {
-        binary += String.fromCharCode.apply(null, utf8Bytes.subarray(i, i + chunkSize));
-      }
-      const base64 = btoa(binary);
-      window.AndroidBridge.saveFileToDownloads(base64, fileName, 'application/gpx+xml');
+      window.AndroidBridge.saveFileToDownloads(encodeUtf8ToBase64(gpxXml), fileName, 'application/gpx+xml');
       showToast(`Fichier GPX enregistré dans Téléchargements : ${fileName}`, 'success');
       return;
     } catch (err) {
@@ -5115,7 +5480,6 @@ async function exportRecordedGpx(options = {}) {
       if (e.name !== 'AbortError') {
         console.warn('[GPX Export Share]', e);
       } else {
-        // Annulation par l'utilisateur du share sheet, ne pas forcer le téléchargement
         return;
       }
     }
@@ -5145,10 +5509,14 @@ async function exportRecordedGpx(options = {}) {
 }
 
 async function confirmResetRecordedTrack() {
-  if (!state.recording || !state.recording.points || state.recording.points.length === 0) return;
+  const hasOwnPts = Boolean(state.recording && Array.isArray(state.recording.points) && state.recording.points.length > 0);
+  const hasGroupPts = getRecordedGroupTrackList().length > 0;
+  if (!hasOwnPts && !hasGroupPts) return;
   const confirmed = await showConfirmDialog({
     title: 'Effacer l’enregistrement ?',
-    message: 'Voulez-vous réinitialiser et supprimer la trace enregistrée en cours ? Cette action est irréversible.',
+    message: hasGroupPts
+      ? 'Voulez-vous supprimer votre trace et les traces enregistrées du groupe ? Cette action est irréversible.'
+      : 'Voulez-vous réinitialiser et supprimer la trace enregistrée en cours ? Cette action est irréversible.',
     confirmText: 'Oui, effacer',
     cancelText: 'Non, garder',
     isDanger: true
@@ -5160,6 +5528,7 @@ async function confirmResetRecordedTrack() {
 
 function resetTrackRecording() {
   stopRecorderTimer();
+  const prevMode = (state.isOrganizer && state.recording && state.recording.mode === 'group') ? 'group' : 'self';
   if (state.recording.layer && state.map) {
     try {
       state.map.removeLayer(state.recording.layer);
@@ -5184,6 +5553,8 @@ function resetTrackRecording() {
     lastPoint: null,
     lastNativePointAt: null,
     pendingSegmentBreak: false,
+    mode: prevMode,
+    groupTracks: {},
     layer: null,
     startMarker: null
   };
@@ -5210,7 +5581,9 @@ function saveRecordedTrackToStorage() {
       totalDistance: state.recording.totalDistance,
       eleGain: state.recording.eleGain,
       eleLoss: state.recording.eleLoss,
-      points: state.recording.points
+      points: state.recording.points,
+      mode: state.isOrganizer && state.recording.mode === 'group' ? 'group' : 'self',
+      groupTracks: state.recording.groupTracks || {}
     };
     localStorage.setItem('rando_recorded_track_v1', JSON.stringify(dataToSave));
   } catch (e) {
@@ -5224,7 +5597,9 @@ function loadRecordedTrackFromStorage() {
     if (!raw) return;
     const data = JSON.parse(raw);
     if (!data || !Array.isArray(data.points)) return;
-    if (data.points.length === 0 && !data.isActive && !data.isPaused) return;
+    const savedGroupTracks = (data.groupTracks && typeof data.groupTracks === 'object') ? data.groupTracks : {};
+    const hasSavedGroupPts = Object.values(savedGroupTracks).some(gt => gt && Array.isArray(gt.points) && gt.points.length > 0);
+    if (data.points.length === 0 && !hasSavedGroupPts && !data.isActive && !data.isPaused) return;
 
     state.recording.isActive = !!data.isActive;
     state.recording.isPaused = !!data.isPaused;
@@ -5236,6 +5611,8 @@ function loadRecordedTrackFromStorage() {
     state.recording.eleLoss = data.eleLoss || 0;
     state.recording.points = data.points;
     state.recording.lastPoint = data.points.length > 0 ? data.points[data.points.length - 1] : null;
+    state.recording.mode = (state.isOrganizer && data.mode === 'group') ? 'group' : 'self';
+    state.recording.groupTracks = savedGroupTracks;
 
     // Restaurer le tracé Leaflet sur la carte si disponible (multi-segments si pause/reprise)
     if (state.map && state.recording.points.length > 0) {
@@ -8968,6 +9345,9 @@ function handleIncomingMessage(data) {
         if (!isClone) {
           const mergedUser = mergeIncomingUser(user);
           state.otherUsers.set(mergedUser.id, mergedUser);
+          if (state.isOrganizer && state.recording && state.recording.mode === 'group' && state.recording.isActive && !state.recording.isPaused) {
+            addPointToGroupRecordedTrack(mergedUser);
+          }
           deduplicateUsersByName();
           createOrUpdateUserMarker(mergedUser);
           saveOtherUsersToStorage();
@@ -8997,6 +9377,9 @@ function handleIncomingMessage(data) {
         if (state.otherUsers.size < (MAX_USERS - 1) || state.otherUsers.has(user.id)) {
           const mergedUser = mergeIncomingUser(user);
           state.otherUsers.set(mergedUser.id, mergedUser);
+          if (state.isOrganizer && state.recording && state.recording.mode === 'group' && state.recording.isActive && !state.recording.isPaused) {
+            addPointToGroupRecordedTrack(mergedUser);
+          }
           deduplicateUsersByName();
           createOrUpdateUserMarker(mergedUser);
           saveOtherUsersToStorage();
@@ -15039,6 +15422,10 @@ window.recomputeRecordedTrackMetrics = recomputeRecordedTrackMetrics;
 window.estimateGeoidUndulationMeters = estimateGeoidUndulationMeters;
 window.recalibrateRecordedTrackWithIgnMnt = recalibrateRecordedTrackWithIgnMnt;
 window.buildRecordedTrackSegments = buildRecordedTrackSegments;
+window.setRecordingMode = setRecordingMode;
+window.addPointToGroupRecordedTrack = addPointToGroupRecordedTrack;
+window.getRecordedGroupTrackList = getRecordedGroupTrackList;
+window.buildSingleGpx11Xml = buildSingleGpx11Xml;
 window.syncNativeRecordingState = syncNativeRecordingState;
 window.hasNativeTrackRecorder = hasNativeTrackRecorder;
 window.MAX_RECORDING_SPEED_KMH = MAX_RECORDING_SPEED_KMH;

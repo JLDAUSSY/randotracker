@@ -632,7 +632,8 @@ run_test("Partage MQTT Traces : Aucun envoi sync_tracks avec state.tracks brut (
 run_test("Profil Altimétrique Anti-Saut : normalizeTrackMetrics, refreshElevationUserMarker, animation false et update('none')", lambda: 'function normalizeTrackMetrics' in js_text and 'function refreshElevationUserMarker' in js_text and 'animation: false' in js_text and "state.chartInstance.update('none')" in js_text)
 run_test("Partage MQTT Salon : sanitizeRoomCode, publishSyncTracks et mqttConnectedRoom définis + #save-room-btn relié à joinRoomDirectly", lambda: 'function sanitizeRoomCode' in js_text and 'function publishSyncTracks' in js_text and 'let mqttConnectedRoom' in js_text and 'joinRoomDirectly(sanitized' in js_text)
 run_test("Partage MQTT Salon : Aucun doublon request_presence ni blocage sync_tracks sur même prénom dans user_joined", lambda: js_text.count("data.type === 'request_presence'") == 1 and 'function isSameNameCloneUser' in js_text)
-run_test("Cache Service Worker v151 cohérent (index.html, sw.js, app.js)", lambda: 'v=151' in html_text and 'rando-tracker-v151' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v151' in js_text)
+run_test("Cache Service Worker v152 cohérent (index.html, sw.js, app.js)", lambda: 'v=152' in html_text and 'rando-tracker-v152' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v152' in js_text)
+run_test("Enregistreur Groupe v152 : Sélecteur #recorder-mode-selector, #recorder-group-summary et fonctions JS dédiées", lambda: bool(soup.find(id='recorder-mode-selector')) and bool(soup.find(id='btn-recorder-mode-self')) and bool(soup.find(id='btn-recorder-mode-group')) and bool(soup.find(id='recorder-group-summary')) and bool(soup.find(id='btn-recorder-export-label')) and 'function setRecordingMode' in js_text and 'function addPointToGroupRecordedTrack' in js_text and 'function getRecordedGroupTrackList' in js_text and 'function buildSingleGpx11Xml' in js_text)
 run_test("Enregistreur Natif & Précision <= 25m : syncNativeRecordedPoints, recomputeRecordedTrackMetrics et MAX_RECORDING_ACCURACY_METERS", lambda: 'MAX_RECORDING_ACCURACY_METERS = 25' in js_text and 'function syncNativeRecordedPoints' in js_text and 'function recomputeRecordedTrackMetrics' in js_text and 'function syncNativeRecordingState' in js_text)
 run_test("Enregistreur GPX v151 : Géoïde hors-ligne, MNT IGN, segments pause et pic 2 points", lambda: 'function estimateGeoidUndulationMeters' in js_text and 'function recalibrateRecordedTrackWithIgnMnt' in js_text and 'function buildRecordedTrackSegments' in js_text and 'pendingSegmentBreak' in js_text and 'data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json' in js_text)
 run_test("Manifeste Version Google Play : playstore_version.json à 1.4.28 (67) et non mis en cache par SW", lambda: os.path.exists(os.path.join(PROJECT_DIR, 'playstore_version.json')) and '"latestVersionCode": 67' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '"latestVersionName": "1.4.28"' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '.apk' not in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'playstore_version.json' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read())
@@ -648,7 +649,7 @@ run_test("Guidage Mode Poche Invité QR : Bandeau #qr-guest-pocket-banner et ast
 _service_java_txt = open(os.path.join(PROJECT_DIR, 'android-project', 'app', 'src', 'main', 'java', 'fr', 'jldaussy', 'randotracker', 'RandoGpsForegroundService.java'), 'r', encoding='utf-8').read()
 _activity_java_txt = open(os.path.join(PROJECT_DIR, 'android-project', 'app', 'src', 'main', 'java', 'fr', 'jldaussy', 'randotracker', 'RandoMainActivity.java'), 'r', encoding='utf-8').read()
 run_test("Service Natif Android Anti-Gel : sanitizeRoomCodeNative, lastGpsFixTime, MQTT_BROKERS et startGpsService sur permissions", lambda: 'sanitizeRoomCodeNative' in _service_java_txt and 'lastGpsFixTime' in _service_java_txt and 'MQTT_BROKERS' in _service_java_txt and 'startGpsService();' in _activity_java_txt[_activity_java_txt.find('onRequestPermissionsResult'):_activity_java_txt.find('onActivityResult')])
-run_test("Enregistreur GPX v148 : startOrResumeTrackRecording, bandeau <= 1.4.26, synchro modale et persistance 0-point", lambda: 'function startOrResumeTrackRecording' in js_text and 'startOrResumeTrackRecording()' in html_text and bool(soup.find(id='recorder-legacy-native-banner')) and 'data.points.length === 0 && !data.isActive && !data.isPaused' in js_text and 'openTracksModal' in js_text and 'recorderTimerTicks % 3 === 0' in js_text)
+run_test("Enregistreur GPX v148 : startOrResumeTrackRecording, bandeau <= 1.4.26, synchro modale et persistance 0-point", lambda: 'function startOrResumeTrackRecording' in js_text and 'startOrResumeTrackRecording()' in html_text and bool(soup.find(id='recorder-legacy-native-banner')) and 'data.points.length === 0 && !hasSavedGroupPts && !data.isActive && !data.isPaused' in js_text and 'openTracksModal' in js_text and 'recorderTimerTicks % 3 === 0' in js_text)
 run_test("Enregistreur GPX v149 Anti-Aberrations : MAX_RECORDING_SPEED_KMH, RECORDING_ELE_HYSTERESIS_M, hasNativeTrackRecorder et applyRecomputedRecordingState", lambda: 'MAX_RECORDING_SPEED_KMH = 22' in js_text and 'RECORDING_ELE_HYSTERESIS_M = 4.0' in js_text and 'function hasNativeTrackRecorder' in js_text and 'function applyRecomputedRecordingState' in js_text)
 _large_needle_soup = soup.find(id='large-compass-needle')
 run_test("Boussole v150 Rose des Vents & Calcul 3D : .large-compass-rotor (view-box), graduations/cardinaux dans #large-compass-needle et helpers 3D/circulaires", lambda: '.large-compass-rotor' in css_text and 'transform-box: view-box' in css_text and 'function computeCompassHeadingFromOrientation' in js_text and 'function computeShortestCumulativeAngle' in js_text and 'function angularDiffDeg' in js_text and bool(_large_needle_soup) and len(_large_needle_soup.find_all('line')) >= 68 and {'N', 'E', 'S', 'O'}.issubset({t.get_text(strip=True) for t in _large_needle_soup.find_all('text')}))
@@ -1976,6 +1977,119 @@ try:
                  delete window._v151TriLen;
                  delete window._v151SegDist;
                  delete window._v151SegCount;
+                 return ok;
+             """))
+
+    # 10k. Enregistrement Groupe Organisateur uniquement (v152) + export 1 GPX par marcheur sans polylignes carte
+    test_btn("Enregistreur Groupe v152 : réservé Organisateur, 0 polyligne groupe sur carte, coupure 3min et export 1 GPX par marcheur",
+             lambda: (
+                 sim_driver.execute_script("""
+                     window._v152OrigBridge = window.AndroidBridge;
+                     window._v152OrigName = window.state.myUser.name;
+                     window._v152OrigCity = window.state.myUser.cityName;
+                     window._v152OrigUsers = new Map(window.state.otherUsers);
+                     window._v152SavedFiles = [];
+
+                     // 1. Invité QR : sélecteur masqué et passage en 'group' bloqué
+                     window.resetTrackRecording();
+                     window.setUserOrganizerRole(false, 'SALON_TEST');
+                     window.setRecordingMode('group');
+                     const modeSel = document.getElementById('recorder-mode-selector');
+                     window._v152GuestHidden = Boolean(modeSel && modeSel.classList.contains('hidden'));
+                     window._v152GuestBlocked = (window.state.recording.mode === 'self');
+
+                     // 2. Organisateur : sélecteur visible, mode 'group' actif
+                     window.setUserOrganizerRole(true);
+                     window.state.myUser.name = 'JeanLuc';
+                     window.state.myUser.cityName = 'Bandol';
+                     window.state.otherUsers.clear();
+                     window.setRecordingMode('group');
+                     window._v152OrgVisible = Boolean(modeSel && !modeSel.classList.contains('hidden'));
+                     window.state.recording.isActive = true;
+                     window.state.recording.isPaused = false;
+
+                     const countPolylines = () => {
+                         let c = 0;
+                         window.state.map.eachLayer(l => { if (l instanceof L.Polyline && !(l instanceof L.Polygon)) c++; });
+                         return c;
+                     };
+
+                     const t0 = 1765100000000;
+                     window.addPointToRecordedTrack(43.13500, 5.75200, 20.0, t0, 10, 'native', { msl: true });
+                     window.addPointToRecordedTrack(43.13515, 5.75215, 24.0, t0 + 10000, 10, 'native', { msl: true });
+                     const polyAfterSelf = countPolylines();
+
+                     // Ajout Edith (avec coupure > 3 min => 2 <trkseg>) et Marc (1 point rejeté acc:60m)
+                     window.addPointToGroupRecordedTrack({ id: 'u_edith', name: 'Edith', color: '#ec4899', lat: 43.13505, lon: 5.75205, ele: 21, accuracy: 10 }, { timestamp: t0 });
+                     window.addPointToGroupRecordedTrack({ id: 'u_edith', name: 'Edith', color: '#ec4899', lat: 43.13620, lon: 5.75320, ele: 35, accuracy: 12 }, { timestamp: t0 + 240000 });
+                     window.addPointToGroupRecordedTrack({ id: 'u_marc', name: 'Marc', color: '#38bdf8', lat: 43.13510, lon: 5.75210, ele: 22, accuracy: 14 }, { timestamp: t0 });
+                     window.addPointToGroupRecordedTrack({ id: 'u_marc', name: 'Marc', color: '#38bdf8', lat: 43.13900, lon: 5.75900, ele: 80, accuracy: 60 }, { timestamp: t0 + 10000 }); // rejeté (>35m)
+                     const polyAfterGroup = countPolylines();
+                     window._v152NoGroupPoly = (polyAfterGroup === polyAfterSelf);
+
+                     const summaryText = (document.getElementById('recorder-group-summary') || {}).textContent || '';
+                     window._v152SummaryOk = summaryText.includes('Edith') && summaryText.includes('Marc');
+                     const expLabel = (document.getElementById('btn-recorder-export-label') || {}).textContent || '';
+                     window._v152LabelOk = expLabel.includes('(3)');
+
+                     // 3. Export en 1 clic => 3 fichiers GPX individuels
+                     window.AndroidBridge = {
+                         saveFileToDownloads: function(b64, name, mime) {
+                             const bin = atob(b64);
+                             const bytes = new Uint8Array(bin.length);
+                             for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                             const xml = new TextDecoder('utf-8').decode(bytes);
+                             window._v152SavedFiles.push({ name, mime, xml });
+                         }
+                     };
+                     window.exportRecordedGpx();
+                 """),
+                 time.sleep(0.4)
+             ),
+             lambda: sim_driver.execute_script("""
+                 const files = window._v152SavedFiles || [];
+                 const names = files.map(f => f.name);
+                 const edithFile = files.find(f => f.name.includes('Edith'));
+                 const marcFile = files.find(f => f.name.includes('Marc'));
+                 const jlFile = files.find(f => f.name.includes('JeanLuc'));
+                 const edithSegs = edithFile ? (edithFile.xml.match(/<trkseg>/g) || []).length : 0;
+                 const marcPts = marcFile ? (marcFile.xml.match(/<trkpt /g) || []).length : 0;
+
+                 const ok = window._v152GuestHidden === true &&
+                            window._v152GuestBlocked === true &&
+                            window._v152OrgVisible === true &&
+                            window._v152NoGroupPoly === true &&
+                            window._v152SummaryOk === true &&
+                            window._v152LabelOk === true &&
+                            files.length === 3 &&
+                            Boolean(jlFile && edithFile && marcFile) &&
+                            edithSegs === 2 &&
+                            marcPts === 1 &&
+                            names.every(n => n.endsWith('.gpx'));
+
+                 // Nettoyage complet
+                 window.resetTrackRecording();
+                 window.setRecordingMode('self');
+                 window.state.myUser.name = window._v152OrigName;
+                 window.state.myUser.cityName = window._v152OrigCity;
+                 window.state.otherUsers = window._v152OrigUsers;
+                 window.setUserOrganizerRole(true);
+                 if (window._v152OrigBridge !== undefined) {
+                     window.AndroidBridge = window._v152OrigBridge;
+                 } else {
+                     delete window.AndroidBridge;
+                 }
+                 delete window._v152OrigBridge;
+                 delete window._v152OrigName;
+                 delete window._v152OrigCity;
+                 delete window._v152OrigUsers;
+                 delete window._v152SavedFiles;
+                 delete window._v152GuestHidden;
+                 delete window._v152GuestBlocked;
+                 delete window._v152OrgVisible;
+                 delete window._v152NoGroupPoly;
+                 delete window._v152SummaryOk;
+                 delete window._v152LabelOk;
                  return ok;
              """))
 

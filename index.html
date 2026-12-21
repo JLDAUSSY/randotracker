@@ -58,7 +58,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1457919469523324" crossorigin="anonymous"></script>
 
   <!-- Custom Styles with Cache-Busting v120 -->
-  <link rel="stylesheet" href="styles.css?v=151" />
+  <link rel="stylesheet" href="styles.css?v=152" />
   <style>
     html, body {
       background-color: #020617 !important;
@@ -779,6 +779,15 @@
             </div>
             <span class="text-xs font-mono font-bold text-slate-400" id="recorder-time-display">00:00:00</span>
           </div>
+          <!-- Sélecteur de mode Enregistrement (Organisateur uniquement) -->
+          <div id="recorder-mode-selector" class="grid grid-cols-2 gap-1.5 bg-slate-900/85 p-1 rounded-xl border border-slate-700/70">
+            <button type="button" id="btn-recorder-mode-self" onclick="setRecordingMode('self')" class="py-1.5 px-2 rounded-lg bg-rose-600 text-white font-black text-[11px] flex items-center justify-center gap-1 transition cursor-pointer">
+              <span>🥾 Ma trace</span>
+            </button>
+            <button type="button" id="btn-recorder-mode-group" onclick="setRecordingMode('group')" class="py-1.5 px-2 rounded-lg bg-transparent text-slate-300 hover:text-white font-black text-[11px] flex items-center justify-center gap-1 transition cursor-pointer">
+              <span>👥 Tout le groupe (<span id="recorder-group-connected-count">1</span>)</span>
+            </button>
+          </div>
           <div class="grid grid-cols-3 gap-2 bg-slate-900/80 rounded-xl p-2 border border-slate-700/60 text-center">
             <div>
               <div class="text-[10px] uppercase font-bold text-slate-400">Distance</div>
@@ -793,6 +802,7 @@
               <div class="text-sm font-black text-sky-400 font-mono" id="recorder-points-display">0 pt</div>
             </div>
           </div>
+          <div id="recorder-group-summary" class="hidden bg-slate-900/80 rounded-xl p-2 border border-sky-500/35 space-y-1 max-h-36 overflow-y-auto custom-scroll"></div>
           <div id="recorder-legacy-native-banner" class="hidden rounded-xl bg-amber-950/70 border border-amber-500/50 px-3 py-2 text-[11px] text-amber-200 font-semibold flex items-center justify-between gap-2">
             <span>⚠️ Ancienne version Android (≤ 1.4.26) : mettez à jour vers 1.4.27 sur Google Play pour enregistrer écran éteint.</span>
             <button type="button" id="btn-recorder-update-playstore" onclick="openExternalUrlSafe('https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker')" class="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] cursor-pointer">
@@ -811,8 +821,8 @@
             <button type="button" id="btn-recorder-stop" onclick="stopTrackRecording()" class="hidden py-2.5 px-3 rounded-xl bg-gradient-to-r from-rose-700 to-red-700 hover:from-rose-600 hover:to-red-600 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow transition active:scale-95 cursor-pointer" title="Arrêter l'enregistrement">
               <span>⏹️ Stop</span>
             </button>
-            <button type="button" id="btn-recorder-export" onclick="exportRecordedGpx()" class="hidden py-2.5 px-3 rounded-xl bg-indigo-600/40 hover:bg-indigo-600/60 text-indigo-200 hover:text-white font-black text-xs flex items-center justify-center gap-1.5 border border-indigo-500/50 transition active:scale-95 cursor-pointer" title="Exporter et partager la trace au format GPX">
-              <span>💾 Exporter GPX</span>
+            <button type="button" id="btn-recorder-export" onclick="exportRecordedGpx()" class="hidden py-2.5 px-3 rounded-xl bg-indigo-600/40 hover:bg-indigo-600/60 text-indigo-200 hover:text-white font-black text-xs flex items-center justify-center gap-1.5 border border-indigo-500/50 transition active:scale-95 cursor-pointer" title="Exporter et partager la ou les traces au format GPX">
+              <span id="btn-recorder-export-label">💾 Exporter GPX</span>
             </button>
             <button type="button" id="btn-recorder-reset" onclick="confirmResetRecordedTrack()" class="hidden py-2.5 px-2.5 rounded-xl bg-slate-700 hover:bg-red-900/60 text-slate-300 hover:text-red-300 font-bold text-xs flex items-center justify-center border border-slate-600 transition active:scale-95" title="Effacer l'enregistrement en cours">
               <span>🗑️</span>
@@ -2441,6 +2451,6 @@
   </div>
 
   <!-- Main Application Script with Cache-Busting v130 -->
-  <script src="app.js?v=151"></script>
+  <script src="app.js?v=152"></script>
 </body>
 </html>
