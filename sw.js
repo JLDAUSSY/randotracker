@@ -1,12 +1,12 @@
-// Service Worker pour RandoTracker PWA - Version 150
-const CACHE_NAME = 'rando-tracker-v150';
+// Service Worker pour RandoTracker PWA - Version 151
+const CACHE_NAME = 'rando-tracker-v151';
 const TILES_CACHE_NAME = 'rando-tiles-v1';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=150',
-  './app.js?v=150',
+  './styles.css?v=151',
+  './app.js?v=151',
   './leaflet.polylineoffset.js?v=119',
   './leaflet-rotate.js?v=119',
   './manifest.json',

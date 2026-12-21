@@ -74,7 +74,7 @@ run_test("Bouton layer header avec handler onclick=openLayerModal()", lambda: so
 run_test("Header epure sans bouton inviter redondant pour visibilite max du titre", lambda: soup.find(id='header-invite-btn') is None)
 run_test("Presence du bouton profil dans le header", lambda: soup.find(id='open-profile-btn') is not None)
 run_test("Bouton profil header avec handler onclick=openProfileModal()", lambda: soup.find(id='open-profile-btn') and 'openProfileModal()' in str(soup.find(id='open-profile-btn')))
-run_test("Version v1.4.27 affichee dans le header (#header-app-version)", lambda: soup.find(id='header-app-version') and 'v1.4.27' in soup.find(id='header-app-version').text)
+run_test("Version v1.4.28 affichee dans le header (#header-app-version)", lambda: soup.find(id='header-app-version') and 'v1.4.28' in soup.find(id='header-app-version').text)
 run_test("Presence de la barre de recherche de ville (#city-search-container)", lambda: soup.find(id='city-search-container') is not None)
 run_test("Presence du bouton de geolocalisation 🛰️ dans la recherche (#btn-city-geoloc)", lambda: soup.find(id='btn-city-geoloc') is not None)
 run_test("Presence du champ input de recherche de ville (#city-search-input)", lambda: soup.find(id='city-search-input') is not None)
@@ -388,8 +388,8 @@ if os.path.exists(manifest_path):
 if os.path.exists(gradle_path):
     with open(gradle_path, 'r', encoding='utf-8') as f:
         gradle_content = f.read()
-    run_test("Android Gradle : VersionCode 66 configuré", lambda: 'versionCode = 66' in gradle_content)
-    run_test("Android Gradle : VersionName 1.4.27 configuré", lambda: 'versionName = "1.4.27"' in gradle_content)
+    run_test("Android Gradle : VersionCode 67 configuré", lambda: 'versionCode = 67' in gradle_content)
+    run_test("Android Gradle : VersionName 1.4.28 configuré", lambda: 'versionName = "1.4.28"' in gradle_content)
     run_test("Android Gradle : TargetSdk 36 (Android 16 Play Store)", lambda: 'targetSdk = 36' in gradle_content)
     run_test("Android Gradle : CompileSdk 36", lambda: 'compileSdk = 36' in gradle_content)
 
@@ -401,7 +401,7 @@ if os.path.exists(main_activity_path):
     run_test("MainActivity : WebChromeClient avec auto-grant Geolocation et Caméra QR", lambda: 'onGeolocationPermissionsShowPrompt' in main_act_content and 'onPermissionRequest' in main_act_content)
     run_test("MainActivity : WebViewClient isolant l'app et déléguant tel/sms/mailto aux Intents", lambda: 'handleUrlNavigation' in main_act_content and 'tel:' in main_act_content)
     run_test("MainActivity : Demande de permission CAMERA", lambda: 'Manifest.permission.CAMERA' in main_act_content)
-    run_test("MainActivity : Version 1.4.27 (66) dans le bridge natif et getVersionCode()", lambda: '1.4.27 (66)' in main_act_content and 'public int getVersionCode()' in main_act_content and 'return 66;' in main_act_content)
+    run_test("MainActivity : Version 1.4.28 (67) dans le bridge natif et getVersionCode()", lambda: '1.4.28 (67)' in main_act_content and 'public int getVersionCode()' in main_act_content and 'return 67;' in main_act_content)
     run_test("Sécurité Play Store : WebView SSL Error Handler sécurisé (handler.cancel)", lambda: 'handler.cancel()' in main_act_content and 'handler.proceed()' not in main_act_content)
     run_test("MainActivity : Support natif onShowFileChooser (sélection fichier GPX)", lambda: 'onShowFileChooser' in main_act_content)
     run_test("MainActivity : Support natif onActivityResult (réception URI GPX)", lambda: 'onActivityResult' in main_act_content and 'FILE_CHOOSER_REQ_CODE' in main_act_content)
@@ -426,7 +426,7 @@ if os.path.exists(service_path):
     run_test("Foreground Service : Action ACTION_STOP_SERVICE avec bouton notification", lambda: 'ACTION_STOP_SERVICE' in service_content)
     run_test("Foreground Service : Méthode showNativeNotification avec réveil écran et son", lambda: 'public static void showNativeNotification' in service_content and 'setContentIntent' in service_content)
     run_test("Foreground Service : Écouteur MQTT messageArrived gérant broadcast_announcement", lambda: 'broadcast_announcement' in service_content and 'messageArrived' in service_content)
-    run_test("Foreground Service : Tampon GPX arrière-plan et filtre précision <= 45m", lambda: 'MAX_RECORDING_ACCURACY_METERS = 45.0f' in service_content and 'recordNativeLocationPoint' in service_content and 'setNativeRecordingState' in service_content and 'getNativeRecordedPointsJson' in service_content and 'clearNativeRecordedPoints' in service_content)
+    run_test("Foreground Service : GPS_PROVIDER exclusif, cadence 2s/0m dynamique, précision <= 25m et MSL Android 14+", lambda: 'MAX_RECORDING_ACCURACY_METERS = 25.0f' in service_content and 'MAX_RECORDING_SPEED_MPS = 6.5' in service_content and 'configureLocationUpdates' in service_content and 'LocationManager.GPS_PROVIDER.equals(loc.getProvider())' in service_content and 'AltitudeConverter' in service_content and 'getMslAltitudeMeters' in service_content and 'recordNativeLocationPoint' in service_content and 'setNativeRecordingState' in service_content and 'getNativeRecordedPointsJson' in service_content and 'clearNativeRecordedPoints' in service_content)
 
 # Tests Spécifiques Icônes Chat Détourées (Jaune & Rose)
 cat_icon_path = os.path.join(PROJECT_DIR, 'cat_icon.png')
@@ -612,11 +612,11 @@ run_test("Enregistreur de Trace : Bouton Effacer/Purger (#btn-recorder-reset)", 
 run_test("Enregistreur de Trace : Pilule flottante directe sur la carte (#record-live-pill)", lambda: bool(soup.find(id='record-live-pill')))
 run_test("Enregistreur de Trace : Fonctions toggle/start/pause/resumeTrackRecording définies dans app.js", lambda: 'function toggleTrackRecording' in js_text and 'function startTrackRecording' in js_text and 'function pauseTrackRecording' in js_text)
 run_test("Enregistreur de Trace : Moteur d'export GPX 1.1 universel (exportRecordedGpx) défini dans app.js", lambda: 'function exportRecordedGpx' in js_text and 'gpx version="1.1"' in js_text and 'trkseg' in js_text)
-run_test("Enregistreur de Trace : Ajout de points GPS (addPointToRecordedTrack) avec filtre de bruit 5m", lambda: 'function addPointToRecordedTrack' in js_text and 'distKm < 0.005' in js_text)
+run_test("Enregistreur de Trace : Ajout de points GPS (addPointToRecordedTrack) avec filtre de bruit adaptatif", lambda: 'function addPointToRecordedTrack' in js_text and 'distKm < minStepKm' in js_text and '0.005' in js_text)
 run_test("Enregistreur de Trace : Persistance locale (saveRecordedTrackToStorage & loadRecordedTrackFromStorage)", lambda: 'saveRecordedTrackToStorage' in js_text and 'loadRecordedTrackFromStorage' in js_text and 'rando_recorded_track_v1' in js_text)
 run_test("Enregistreur de Trace : Échappement XML sécurisé (escapeXml) défini dans app.js", lambda: 'function escapeXml' in js_text)
 run_test("Enregistreur de Trace : Insertion des waypoints dans le GPX (<wpt lat= ... <sym>)", lambda: '<wpt lat="' in js_text and '<sym>' in js_text and 'state.waypoints' in js_text)
-_gpx_start = js_text.find('async function exportRecordedGpx()')
+_gpx_start = js_text.find('async function exportRecordedGpx(')
 _gpx_end = js_text.find('async function confirmResetRecordedTrack()', _gpx_start)
 _gpx_body = js_text[_gpx_start:_gpx_end] if (_gpx_start != -1 and _gpx_end != -1) else ''
 run_test("Export GPX : Variables valides gpxXml/timestampStr et absence de gpxData/dateStr", lambda: bool(_gpx_body) and 'gpxXml' in _gpx_body and 'timestampStr' in _gpx_body and 'saveFileToDownloads' in _gpx_body and 'gpxData' not in _gpx_body and 'dateStr' not in _gpx_body)
@@ -632,8 +632,9 @@ run_test("Partage MQTT Traces : Aucun envoi sync_tracks avec state.tracks brut (
 run_test("Profil Altimétrique Anti-Saut : normalizeTrackMetrics, refreshElevationUserMarker, animation false et update('none')", lambda: 'function normalizeTrackMetrics' in js_text and 'function refreshElevationUserMarker' in js_text and 'animation: false' in js_text and "state.chartInstance.update('none')" in js_text)
 run_test("Partage MQTT Salon : sanitizeRoomCode, publishSyncTracks et mqttConnectedRoom définis + #save-room-btn relié à joinRoomDirectly", lambda: 'function sanitizeRoomCode' in js_text and 'function publishSyncTracks' in js_text and 'let mqttConnectedRoom' in js_text and 'joinRoomDirectly(sanitized' in js_text)
 run_test("Partage MQTT Salon : Aucun doublon request_presence ni blocage sync_tracks sur même prénom dans user_joined", lambda: js_text.count("data.type === 'request_presence'") == 1 and 'function isSameNameCloneUser' in js_text)
-run_test("Cache Service Worker v150 cohérent (index.html, sw.js, app.js)", lambda: 'v=150' in html_text and 'rando-tracker-v150' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v150' in js_text)
-run_test("Enregistreur Natif & Précision <= 45m : syncNativeRecordedPoints, recomputeRecordedTrackMetrics et MAX_RECORDING_ACCURACY_METERS", lambda: 'MAX_RECORDING_ACCURACY_METERS = 45' in js_text and 'function syncNativeRecordedPoints' in js_text and 'function recomputeRecordedTrackMetrics' in js_text and 'function syncNativeRecordingState' in js_text)
+run_test("Cache Service Worker v151 cohérent (index.html, sw.js, app.js)", lambda: 'v=151' in html_text and 'rando-tracker-v151' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read() and 'Cache v151' in js_text)
+run_test("Enregistreur Natif & Précision <= 25m : syncNativeRecordedPoints, recomputeRecordedTrackMetrics et MAX_RECORDING_ACCURACY_METERS", lambda: 'MAX_RECORDING_ACCURACY_METERS = 25' in js_text and 'function syncNativeRecordedPoints' in js_text and 'function recomputeRecordedTrackMetrics' in js_text and 'function syncNativeRecordingState' in js_text)
+run_test("Enregistreur GPX v151 : Géoïde hors-ligne, MNT IGN, segments pause et pic 2 points", lambda: 'function estimateGeoidUndulationMeters' in js_text and 'function recalibrateRecordedTrackWithIgnMnt' in js_text and 'function buildRecordedTrackSegments' in js_text and 'pendingSegmentBreak' in js_text and 'data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json' in js_text)
 run_test("Manifeste Version Google Play : playstore_version.json à 1.4.27 (66) et non mis en cache par SW", lambda: os.path.exists(os.path.join(PROJECT_DIR, 'playstore_version.json')) and '"latestVersionCode": 66' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '"latestVersionName": "1.4.27"' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'https://play.google.com/store/apps/details?id=fr.jldaussy.randotracker' in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and '.apk' not in open(os.path.join(PROJECT_DIR, 'playstore_version.json'), 'r', encoding='utf-8').read() and 'playstore_version.json' in open(os.path.join(PROJECT_DIR, 'sw.js'), 'r', encoding='utf-8').read())
 run_test("Mise à jour Google Play : checkPlayStoreUpdateAvailable et getNativeAppVersionCode définies", lambda: 'function getNativeAppVersionCode' in js_text and 'async function checkPlayStoreUpdateAvailable' in js_text)
 run_test("Mode Invité QR Code Lecture Seule : Bandeau, setUserOrganizerRole et gardes traces GPX", lambda: bool(soup.find(id='tracks-modal-guest-banner')) and bool(soup.find(id='btn-broadcast-tracks')) and bool(soup.find(id='btn-request-tracks')) and bool(soup.find(id='btn-drawer-new-hike')) and 'function setUserOrganizerRole' in js_text)
@@ -1860,6 +1861,122 @@ try:
                      c.res1EleGain <= 5 &&
                      !c.res2HasPingPong &&
                      c.res2Len === 3);
+             """))
+
+    # 10j. Validation Option B v151 (précision 25m, géoïde Sanary, pic 2 points, segments pause/reprise, MNT IGN mocké)
+    test_btn("Enregistreur GPX v151 : seuil 25m, géoïde hors-ligne, pic 2 points, 2 <trkseg> pause et recalage MNT IGN",
+             lambda: (
+                 sim_driver.execute_script("""
+                     window._v151OrigBridge = window.AndroidBridge;
+                     window._v151OrigFetch = window.fetch;
+                     window._v151OrigLat = window.state.myUser.lat;
+                     window._v151OrigLon = window.state.myUser.lon;
+                     window._v151Export = null;
+                     delete window.AndroidBridge;
+
+                     // 1. Seuil 25m (rejet 30m, acceptation 18m)
+                     window.resetTrackRecording();
+                     const tBase = 1765000000000;
+                     window.addPointToRecordedTrack(43.12300, 5.79300, 52.0, tBase, 12, 'web', { msl: false });
+                     window.addPointToRecordedTrack(43.12330, 5.79330, 54.0, tBase + 10000, 30, 'web', { msl: false }); // rejeté (>25m)
+                     window.addPointToRecordedTrack(43.12320, 5.79320, 53.0, tBase + 20000, 18, 'web', { msl: false }); // accepté
+                     window._v151AccCount = window.state.recording.points.length;
+
+                     // 2. Géoïde hors-ligne Sanary (msl: false -> ~3-5m, msl: true intact)
+                     const gResFalse = window.recomputeRecordedTrackMetrics([
+                         { lat: 43.12300, lon: 5.79300, ele: 52.0, time: tBase, src: 'native', msl: false }
+                     ]);
+                     const gResTrue = window.recomputeRecordedTrackMetrics([
+                         { lat: 43.12300, lon: 5.79300, ele: 52.0, time: tBase, src: 'native', msl: true }
+                     ]);
+                     window._v151GeoidFalse = gResFalse.points[0].ele;
+                     window._v151GeoidTrue = gResTrue.points[0].ele;
+
+                     // 3. Pic 2 points (triangle urbain a -> b1 -> b2 -> c)
+                     const triRes = window.recomputeRecordedTrackMetrics([
+                         { lat: 43.12300, lon: 5.79300, ele: 10.0, time: tBase,         src: 'native' },
+                         { lat: 43.12325, lon: 5.79300, ele: 10.0, time: tBase + 10000, src: 'native' },
+                         { lat: 43.12325, lon: 5.79320, ele: 10.0, time: tBase + 20000, src: 'native' },
+                         { lat: 43.12305, lon: 5.79308, ele: 10.0, time: tBase + 35000, src: 'native' },
+                         { lat: 43.12310, lon: 5.79325, ele: 10.0, time: tBase + 50000, src: 'native' }
+                     ]);
+                     window._v151TriLen = triRes.points.length;
+
+                     // 4. Pause/reprise -> segBreak, pas de distance de saut, 2 <trkseg> dans le GPX
+                     window.resetTrackRecording();
+                     window.state.myUser.lat = null;
+                     window.state.myUser.lon = null;
+                     window.state.recording.isActive = true;
+                     window.addPointToRecordedTrack(43.12300, 5.79300, 10.0, tBase, 10, 'native', { msl: true });
+                     window.addPointToRecordedTrack(43.12310, 5.79300, 11.0, tBase + 10000, 10, 'native', { msl: true });
+                     window.pauseTrackRecording();
+                     window.resumeTrackRecording();
+                     window.addPointToRecordedTrack(43.12800, 5.79800, 20.0, tBase + 60000, 10, 'native', { msl: true });
+                     window.addPointToRecordedTrack(43.12810, 5.79800, 35.0, tBase + 70000, 10, 'native', { msl: true });
+                     window._v151SegDist = window.state.recording.totalDistance;
+                     window._v151SegCount = window.buildRecordedTrackSegments(window.state.recording.points).length;
+
+                     window.state.myUser.cityName = 'Sanary-sur-Mer';
+                     window.AndroidBridge = {
+                         saveFileToDownloads: function(b64, name, mime) {
+                             window._v151Export = { b64, name, mime };
+                         }
+                     };
+
+                     // 5. Mock IGN MNT API
+                     window.fetch = async (url, opts) => {
+                         if (String(url).includes('elevation.json')) {
+                             return {
+                                 ok: true,
+                                 json: async () => ({ elevations: [4.2, 5.1, 14.0, 26.5] })
+                             };
+                         }
+                         return window._v151OrigFetch(url, opts);
+                     };
+                     window.exportRecordedGpx({ forceIgnMnt: true });
+                 """),
+                 time.sleep(0.5)
+             ),
+             lambda: sim_driver.execute_script("""
+                 const exp = window._v151Export;
+                 let decoded = '';
+                 if (exp && exp.b64) {
+                     const bin = atob(exp.b64);
+                     const bytes = new Uint8Array(bin.length);
+                     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                     decoded = new TextDecoder('utf-8').decode(bytes);
+                 }
+                 const segMatches = (decoded.match(/<trkseg>/g) || []).length;
+                 const hasIgnEle = decoded.includes('<ele>5.1</ele>') || decoded.includes('<ele>26.5</ele>');
+                 const ok = window._v151AccCount === 2 &&
+                            window._v151GeoidFalse >= 1.5 && window._v151GeoidFalse <= 6.5 &&
+                            window._v151GeoidTrue === 52.0 &&
+                            window._v151TriLen === 3 &&
+                            window._v151SegCount === 2 &&
+                            window._v151SegDist < 0.08 &&
+                            segMatches === 2 &&
+                            hasIgnEle;
+                 window.resetTrackRecording();
+                 window.state.myUser.lat = window._v151OrigLat;
+                 window.state.myUser.lon = window._v151OrigLon;
+                 window.fetch = window._v151OrigFetch;
+                 if (window._v151OrigBridge !== undefined) {
+                     window.AndroidBridge = window._v151OrigBridge;
+                 } else {
+                     delete window.AndroidBridge;
+                 }
+                 delete window._v151OrigBridge;
+                 delete window._v151OrigFetch;
+                 delete window._v151OrigLat;
+                 delete window._v151OrigLon;
+                 delete window._v151Export;
+                 delete window._v151AccCount;
+                 delete window._v151GeoidFalse;
+                 delete window._v151GeoidTrue;
+                 delete window._v151TriLen;
+                 delete window._v151SegDist;
+                 delete window._v151SegCount;
+                 return ok;
              """))
 
     # 11. Audit Logs DevTools

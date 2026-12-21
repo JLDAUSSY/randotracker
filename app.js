@@ -144,7 +144,7 @@ const RandoLogger = (function() {
       const lines = [
         `=== RANDOTRACKER RAPPORT DE DIAGNOSTIC & LOGS ===`,
         `Généré le : ${new Date().toLocaleString('fr-FR')}`,
-        `Version : v1.4.27 (66) • Cache v150`,
+        `Version : v1.4.28 (67) • Cache v151`,
         `User Agent : ${navigator.userAgent}`,
         `Salon : ${typeof state !== 'undefined' ? state.roomCode : 'N/A'}`,
         `Moi : ${typeof state !== 'undefined' && state.myUser ? state.myUser.name : 'N/A'} (ID: ${typeof state !== 'undefined' && state.myUser ? state.myUser.id : 'N/A'})`,
@@ -379,6 +379,7 @@ const state = {
     eleLoss: 0,
     lastPoint: null,
     lastNativePointAt: null,
+    pendingSegmentBreak: false,
     layer: null,
     startMarker: null
   },
@@ -4123,10 +4124,135 @@ function renderTracksModalContent() {
 // ============================================================================
 // ENREGISTREUR DE TRACE GPS EN DIRECT (TRACK RECORDER & EXPORT GPX 1.1)
 // ============================================================================
-const MAX_RECORDING_ACCURACY_METERS = 45;
+const MAX_RECORDING_ACCURACY_METERS = 25;
 const MAX_RECORDING_SPEED_KMH = 22;
 const RECORDING_ELE_HYSTERESIS_M = 4.0;
 let recorderTimerInterval = null;
+
+/**
+ * Estime l'ondulation du géoïde EGM96 (h_ellipsoïde - H_MSL, en mètres) en Europe de l'Ouest
+ * via une grille bilinéaire 4x4 calibrée pour la France métropolitaine.
+ */
+function estimateGeoidUndulationMeters(lat, lon) {
+  if (typeof lat !== 'number' || typeof lon !== 'number' || isNaN(lat) || isNaN(lon)) return 0;
+  if (lat < 35.0 || lat > 60.0 || lon < -11.0 || lon > 20.0) return 0;
+  const lats = [41.0, 44.5, 48.0, 51.5];
+  const lons = [-5.0, 0.0, 5.0, 10.0];
+  const grid = [
+    [51.0, 49.0, 48.0, 47.0], // 41.0°N
+    [50.4, 48.6, 48.5, 49.8], // 44.5°N
+    [50.6, 45.4, 44.6, 47.6], // 48.0°N
+    [52.0, 44.2, 43.5, 42.0]  // 51.5°N
+  ];
+  const cLat = Math.max(lats[0], Math.min(lats[lats.length - 1], lat));
+  const cLon = Math.max(lons[0], Math.min(lons[lons.length - 1], lon));
+  let i = 0;
+  while (i < lats.length - 2 && cLat > lats[i + 1]) i++;
+  let j = 0;
+  while (j < lons.length - 2 && cLon > lons[j + 1]) j++;
+  const ty = (cLat - lats[i]) / (lats[i + 1] - lats[i]);
+  const tx = (cLon - lons[j]) / (lons[j + 1] - lons[j]);
+  const n00 = grid[i][j], n01 = grid[i][j + 1];
+  const n10 = grid[i + 1][j], n11 = grid[i + 1][j + 1];
+  const top = (1 - tx) * n00 + tx * n01;
+  const bot = (1 - tx) * n10 + tx * n11;
+  return Math.round(((1 - ty) * top + ty * bot) * 10) / 10;
+}
+
+function applyOfflineGeoidIfNeeded(ele, lat, lon, msl) {
+  if (typeof ele !== 'number' || isNaN(ele)) return null;
+  if (msl === false) {
+    return Math.round((ele - estimateGeoidUndulationMeters(lat, lon)) * 10) / 10;
+  }
+  return Math.round(ele * 10) / 10;
+}
+
+/** Découpe les points enregistrés en segments multi-polylignes selon segBreak (pause/reprise). */
+function buildRecordedTrackSegments(points) {
+  if (!Array.isArray(points) || points.length === 0) return [];
+  const segments = [];
+  let current = [];
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (!pt || typeof pt.lat !== 'number' || typeof pt.lon !== 'number' || isNaN(pt.lat) || isNaN(pt.lon)) continue;
+    if (pt.segBreak && current.length > 0) {
+      segments.push(current);
+      current = [];
+    }
+    current.push([pt.lat, pt.lon]);
+  }
+  if (current.length > 0) segments.push(current);
+  return segments;
+}
+
+/** Recale les altitudes d'une trace en France métropolitaine sur le MNT officiel IGN (data.geopf.fr). */
+async function recalibrateRecordedTrackWithIgnMnt(points, options = {}) {
+  if (!Array.isArray(points) || points.length === 0) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (typeof fetch !== 'function') return false;
+
+  const isLocalHost = (typeof window !== 'undefined' && window.location &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'));
+  if (isLocalHost && !options.forceIgnMnt) return false;
+
+  // Vérifier que les points sont dans l'emprise France métropolitaine
+  const inMetroFrance = points.every(p =>
+    p && typeof p.lat === 'number' && typeof p.lon === 'number' &&
+    p.lat >= 41.0 && p.lat <= 51.5 && p.lon >= -5.5 && p.lon <= 10.0
+  );
+  if (!inMetroFrance) return false;
+
+  const chunkSize = 250;
+  const newElevations = new Array(points.length).fill(null);
+  let validCount = 0;
+
+  for (let start = 0; start < points.length; start += chunkSize) {
+    const chunk = points.slice(start, start + chunkSize);
+    const lonsParam = chunk.map(p => Number(p.lon).toFixed(6)).join('|');
+    const latsParam = chunk.map(p => Number(p.lat).toFixed(6)).join('|');
+    const body = `lon=${encodeURIComponent(lonsParam)}&lat=${encodeURIComponent(latsParam)}&resource=ign_rge_alti_wld&zonly=true`;
+
+    const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 1500) : null;
+    try {
+      const resp = await fetch('https://data.geopf.fr/altimetrie/1.0/calcul/alti/rest/elevation.json', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+        signal: controller ? controller.signal : undefined
+      });
+      if (!resp || !resp.ok) return false;
+      const json = await resp.json();
+      const arr = json && Array.isArray(json.elevations) ? json.elevations : null;
+      if (!arr || arr.length !== chunk.length) return false;
+      for (let k = 0; k < arr.length; k++) {
+        const entry = arr[k];
+        const z = (typeof entry === 'number') ? entry : (entry && typeof entry.z === 'number' ? entry.z : NaN);
+        if (typeof z === 'number' && !isNaN(z) && z > -500 && z < 9000) {
+          newElevations[start + k] = Math.round(z * 10) / 10;
+          validCount++;
+        }
+      }
+    } catch (e) {
+      return false;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  if (validCount < Math.ceil(points.length * 0.8)) return false;
+
+  for (let i = 0; i < points.length; i++) {
+    if (newElevations[i] !== null) {
+      points[i].rawEle = newElevations[i];
+      points[i].ele = newElevations[i];
+      points[i].msl = true;
+      points[i].geoidApplied = true;
+      points[i].eleSource = 'ign';
+    }
+  }
+  return true;
+}
 
 function hasNativeTrackRecorder() {
   return Boolean(
@@ -4159,83 +4285,130 @@ function recomputeRecordedTrackMetrics(points) {
     return { points: [], totalDistance: 0, eleGain: 0, eleLoss: 0, lastPoint: null };
   }
 
-  // Normalisation initiale & préservation rawEle/src pour idempotence
+  // Normalisation initiale & préservation rawEle/src/msl/acc/segBreak pour idempotence
   const normalized = [];
   for (const pt of points) {
     if (!pt || typeof pt.lat !== 'number' || typeof pt.lon !== 'number' || isNaN(pt.lat) || isNaN(pt.lon)) continue;
-    const rawEleVal = (typeof pt.rawEle === 'number' && !isNaN(pt.rawEle))
+    const rawEleInput = (typeof pt.rawEle === 'number' && !isNaN(pt.rawEle))
       ? Math.round(pt.rawEle * 10) / 10
       : ((typeof pt.ele === 'number' && !isNaN(pt.ele)) ? Math.round(pt.ele * 10) / 10 : null);
-    normalized.push({
+    let mslFlag = (typeof pt.msl === 'boolean') ? pt.msl : undefined;
+    let geoidApplied = Boolean(pt.geoidApplied);
+    let rawEleVal = rawEleInput;
+    if (rawEleVal !== null && mslFlag === false && !geoidApplied) {
+      rawEleVal = applyOfflineGeoidIfNeeded(rawEleVal, Number(pt.lat), Number(pt.lon), false);
+      mslFlag = true;
+      geoidApplied = true;
+    }
+    const item = {
       lat: Number(pt.lat),
       lon: Number(pt.lon),
       ele: rawEleVal,
       rawEle: rawEleVal,
       time: Number(pt.time) || Date.now(),
       src: pt.src === 'native' ? 'native' : 'web'
-    });
+    };
+    if (typeof pt.acc === 'number' && !isNaN(pt.acc)) item.acc = pt.acc;
+    if (typeof mslFlag === 'boolean') item.msl = mslFlag;
+    if (geoidApplied) item.geoidApplied = true;
+    if (pt.segBreak) item.segBreak = true;
+    if (pt.eleSource) item.eleSource = pt.eleSource;
+    normalized.push(item);
   }
   normalized.sort((a, b) => a.time - b.time);
 
   // Passe 0 : priorité au flux natif pour éviter l'entrelacement WebView / Service natif
   const nativeTimes = normalized.filter(p => p.src === 'native').map(p => p.time);
   const dedupedBySource = nativeTimes.length > 0
-    ? normalized.filter(p => p.src === 'native' || !nativeTimes.some(nt => Math.abs(p.time - nt) <= 12000))
+    ? normalized.filter(p => p.src === 'native' || p.segBreak || !nativeTimes.some(nt => Math.abs(p.time - nt) <= 12000))
     : normalized;
 
-  // Passe 1 : filtre anti-bruit (< 5m / < 1.5s) et filtre vitesse pédestre réaliste (<= 22 km/h)
+  // Passe 1 : filtre anti-bruit adaptatif et vitesse pédestre réaliste (<= 22 km/h), sans casser segBreak
   const pass1 = [];
   for (const pt of dedupedBySource) {
-    if (pass1.length > 0) {
+    if (pass1.length > 0 && !pt.segBreak) {
       const prev = pass1[pass1.length - 1];
       if (Math.abs(pt.time - prev.time) < 1500) continue;
       const distKm = calculateDistance(prev.lat, prev.lon, pt.lat, pt.lon);
-      if (distKm < 0.005) continue;
+      const minStepKm = Math.max(0.004, (typeof pt.acc === 'number' && !isNaN(pt.acc)) ? (pt.acc * 0.45) / 1000 : 0.005);
+      if (distKm < minStepKm) continue;
       const dtSec = (pt.time - prev.time) / 1000;
       if (dtSec > 0 && dtSec < 120 && (distKm / (dtSec / 3600)) > MAX_RECORDING_SPEED_KMH) continue;
     }
     pass1.push(Object.assign({}, pt));
   }
 
-  // Passe 2 : élagage itératif des pics aller-retour (ping-pong) et faux premier point à froid
+  // Passe 2 : élagage itératif des pics 1 point (ping-pong) et 2 points (triangles urbains) intra-segment
   let cur = pass1;
   for (let iter = 0; iter < 3; iter++) {
     if (cur.length < 3) break;
     let dropped = 0;
 
-    const d01M = calculateDistance(cur[0].lat, cur[0].lon, cur[1].lat, cur[1].lon) * 1000;
-    const d12M = calculateDistance(cur[1].lat, cur[1].lon, cur[2].lat, cur[2].lon) * 1000;
-    const dt01Sec = (cur[1].time - cur[0].time) / 1000;
-    if (d01M > 45 && dt01Sec < 60 && d12M < 25) {
-      cur = cur.slice(1);
-      dropped++;
-      if (cur.length < 3) break;
+    if (!cur[1].segBreak) {
+      const d01M = calculateDistance(cur[0].lat, cur[0].lon, cur[1].lat, cur[1].lon) * 1000;
+      const d12M = calculateDistance(cur[1].lat, cur[1].lon, cur[2].lat, cur[2].lon) * 1000;
+      const dt01Sec = (cur[1].time - cur[0].time) / 1000;
+      if (d01M > 45 && dt01Sec < 60 && d12M < 25) {
+        cur = cur.slice(1);
+        dropped++;
+        if (cur.length < 3) break;
+      }
     }
 
     const next = [cur[0]];
-    for (let i = 1; i < cur.length - 1; i++) {
-      const a = next[next.length - 1];
-      const b = cur[i];
-      const c = cur[i + 1];
-      const dAB = calculateDistance(a.lat, a.lon, b.lat, b.lon) * 1000;
-      const dBC = calculateDistance(b.lat, b.lon, c.lat, c.lon) * 1000;
-      const dAC = calculateDistance(a.lat, a.lon, c.lat, c.lon) * 1000;
-      const dtAC = (c.time - a.time) / 1000;
-      if (dAB > 8 && dBC > 8 && dAC < 0.45 * (dAB + dBC) && dtAC < 120) {
-        dropped++;
-        continue;
+    for (let i = 1; i < cur.length; i++) {
+      // Pic 1 point (a -> b -> c) : priorité aux pics simples pour ne pas absorber un point sain adjacent
+      if (i < cur.length - 1 && !cur[i].segBreak && !cur[i + 1].segBreak) {
+        const a = next[next.length - 1];
+        const b = cur[i];
+        const c = cur[i + 1];
+        const dAB = calculateDistance(a.lat, a.lon, b.lat, b.lon) * 1000;
+        const dBC = calculateDistance(b.lat, b.lon, c.lat, c.lon) * 1000;
+        const dAC = calculateDistance(a.lat, a.lon, c.lat, c.lon) * 1000;
+        const dtAC = (c.time - a.time) / 1000;
+        if (dAB > 8 && dBC > 8 && dAC < 0.45 * (dAB + dBC) && dtAC < 90) {
+          dropped++;
+          continue;
+        }
       }
-      next.push(b);
+      // Pic 2 points (a -> b1 -> b2 -> c) : les deux sommets b1 et b2 doivent être éloignés de a et c
+      if (i < cur.length - 2 && !cur[i].segBreak && !cur[i + 1].segBreak && !cur[i + 2].segBreak) {
+        const a = next[next.length - 1];
+        const b1 = cur[i];
+        const b2 = cur[i + 1];
+        const c = cur[i + 2];
+        const dAB1 = calculateDistance(a.lat, a.lon, b1.lat, b1.lon) * 1000;
+        const dAB2 = calculateDistance(a.lat, a.lon, b2.lat, b2.lon) * 1000;
+        const dB1B2 = calculateDistance(b1.lat, b1.lon, b2.lat, b2.lon) * 1000;
+        const dB1C = calculateDistance(b1.lat, b1.lon, c.lat, c.lon) * 1000;
+        const dB2C = calculateDistance(b2.lat, b2.lon, c.lat, c.lon) * 1000;
+        const dAC = calculateDistance(a.lat, a.lon, c.lat, c.lon) * 1000;
+        const dtAC = (c.time - a.time) / 1000;
+        if (dAC < 22 && dAB1 > 12 && dAB2 > 12 && dB1C > 12 && dB2C > 12 && dAC < 0.35 * (dAB1 + dB1B2 + dB2C) && dtAC < 75) {
+          dropped += 2;
+          i++; // saute b1 et b2
+          continue;
+        }
+      }
+      next.push(cur[i]);
     }
-    next.push(cur[cur.length - 1]);
     cur = next;
     if (dropped === 0) break;
   }
 
-  // Passe 3 : lissage médian glissant 5 points de l'altitude + calcul distance et D+/D- par hystérésis (4 m)
+  // Passe 3 : lissage médian glissant 5 points intra-segment + distance et D+/D- intra-segment (hystérésis 4 m)
+  const segBounds = cur.map(() => 0);
+  let segIdCounter = 0;
+  for (let i = 0; i < cur.length; i++) {
+    if (i > 0 && cur[i].segBreak) segIdCounter++;
+    segBounds[i] = segIdCounter;
+  }
+
   const clean = cur.map((pt, idx) => {
+    const mySeg = segBounds[idx];
     const win = [];
     for (let j = Math.max(0, idx - 2); j <= Math.min(cur.length - 1, idx + 2); j++) {
+      if (segBounds[j] !== mySeg) continue;
       const re = cur[j].rawEle;
       if (typeof re === 'number' && !isNaN(re)) win.push(re);
     }
@@ -4244,7 +4417,7 @@ function recomputeRecordedTrackMetrics(points) {
       win.sort((x, y) => x - y);
       smoothedEle = Math.round(win[Math.floor(win.length / 2)] * 10) / 10;
     }
-    return {
+    const out = {
       lat: Number(pt.lat),
       lon: Number(pt.lon),
       ele: smoothedEle,
@@ -4252,6 +4425,12 @@ function recomputeRecordedTrackMetrics(points) {
       time: pt.time,
       src: pt.src
     };
+    if (typeof pt.acc === 'number' && !isNaN(pt.acc)) out.acc = pt.acc;
+    if (typeof pt.msl === 'boolean') out.msl = pt.msl;
+    if (pt.geoidApplied) out.geoidApplied = true;
+    if (pt.segBreak) out.segBreak = true;
+    if (pt.eleSource) out.eleSource = pt.eleSource;
+    return out;
   });
 
   let totalDist = 0;
@@ -4261,11 +4440,11 @@ function recomputeRecordedTrackMetrics(points) {
 
   for (let i = 0; i < clean.length; i++) {
     const pt = clean[i];
-    if (i > 0) {
+    if (i > 0 && !pt.segBreak) {
       totalDist += calculateDistance(clean[i - 1].lat, clean[i - 1].lon, pt.lat, pt.lon);
     }
     if (typeof pt.ele === 'number' && !isNaN(pt.ele)) {
-      if (eleRef === null) {
+      if (eleRef === null || pt.segBreak) {
         eleRef = pt.ele;
       } else if (pt.ele - eleRef >= RECORDING_ELE_HYSTERESIS_M) {
         eleGain += (pt.ele - eleRef);
@@ -4274,6 +4453,8 @@ function recomputeRecordedTrackMetrics(points) {
         eleLoss += (eleRef - pt.ele);
         eleRef = pt.ele;
       }
+    } else if (pt.segBreak) {
+      eleRef = null;
     }
   }
 
@@ -4295,12 +4476,13 @@ function applyRecomputedRecordingState(recomputed) {
   state.recording.lastPoint = recomputed.lastPoint;
 
   if (state.map) {
-    if (recomputed.points.length > 0) {
-      const latlngs = recomputed.points.map(p => [p.lat, p.lon]);
+    const segments = buildRecordedTrackSegments(recomputed.points);
+    if (segments.length > 0) {
+      const geom = segments.length === 1 ? segments[0] : segments;
       if (state.recording.layer) {
-        state.recording.layer.setLatLngs(latlngs);
+        state.recording.layer.setLatLngs(geom);
       } else {
-        state.recording.layer = L.polyline(latlngs, {
+        state.recording.layer = L.polyline(geom, {
           color: '#f43f5e',
           weight: 4,
           opacity: 0.9,
@@ -4325,13 +4507,14 @@ function syncNativeRecordedPoints() {
     const nativePts = JSON.parse(raw);
     if (!Array.isArray(nativePts) || nativePts.length === 0) return 0;
 
+    let consumedPendingBreak = false;
     const validNativePts = nativePts.filter(p => {
       if (!p || typeof p.lat !== 'number' || typeof p.lon !== 'number' || isNaN(p.lat) || isNaN(p.lon)) return false;
       if (typeof p.acc === 'number' && !isNaN(p.acc) && p.acc > MAX_RECORDING_ACCURACY_METERS) return false;
       return true;
     }).map(p => {
       const eleVal = (typeof p.ele === 'number' && !isNaN(p.ele)) ? Math.round(p.ele * 10) / 10 : null;
-      return {
+      const ptObj = {
         lat: Number(p.lat),
         lon: Number(p.lon),
         ele: eleVal,
@@ -4339,7 +4522,17 @@ function syncNativeRecordedPoints() {
         time: Number(p.time) || Date.now(),
         src: 'native'
       };
+      if (typeof p.acc === 'number' && !isNaN(p.acc)) ptObj.acc = p.acc;
+      if (typeof p.msl === 'boolean') ptObj.msl = p.msl;
+      if (p.seg || (state.recording.pendingSegmentBreak && !consumedPendingBreak)) {
+        ptObj.segBreak = true;
+        consumedPendingBreak = true;
+      }
+      return ptObj;
     });
+    if (consumedPendingBreak) {
+      state.recording.pendingSegmentBreak = false;
+    }
 
     if (validNativePts.length === 0) {
       if (typeof window.AndroidBridge.clearNativeRecordedPoints === 'function') {
@@ -4421,7 +4614,7 @@ function startTrackRecording() {
 
   // Si le service natif n'est pas actif (Web/PWA), ajouter la position courante si disponible
   if (!hasNativeTrackRecorder() && state.myUser && state.myUser.lat !== null && state.myUser.lon !== null && (!state.recording.points || state.recording.points.length === 0)) {
-    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy, 'web');
+    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy, 'web', { fromBrowserGps: true });
   }
 
   // Repère visuel immédiat 🚩 Départ sur la carte
@@ -4462,10 +4655,13 @@ function resumeTrackRecording() {
     state.recording.pauseTime = null;
   }
   state.recording.isPaused = false;
+  if (Array.isArray(state.recording.points) && state.recording.points.length > 0) {
+    state.recording.pendingSegmentBreak = true;
+  }
 
   // Ajouter la position courante si disponible (hors mode service natif pour éviter doublons/sauts)
   if (!hasNativeTrackRecorder() && state.myUser && state.myUser.lat !== null && state.myUser.lon !== null) {
-    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy, 'web');
+    addPointToRecordedTrack(state.myUser.lat, state.myUser.lon, state.myUser.ele, Date.now(), state.myUser.accuracy, 'web', { fromBrowserGps: true, segBreak: Boolean(state.recording.pendingSegmentBreak) });
   }
 
   startRecorderTimer();
@@ -4490,7 +4686,7 @@ function stopTrackRecording() {
   showToast('⏹️ Enregistrement arrêté. Trace prête pour l\'export GPX !', 'info');
 }
 
-function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null, source = 'web') {
+function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null, source = 'web', options = {}) {
   if (lat === null || lon === null || isNaN(lat) || isNaN(lon)) return;
   if (!state.recording) return;
   if (typeof accuracy === 'number' && !isNaN(accuracy) && accuracy > MAX_RECORDING_ACCURACY_METERS) {
@@ -4499,14 +4695,17 @@ function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null, sour
 
   const now = timestamp || Date.now();
   const last = state.recording.lastPoint;
+  const opts = (options && typeof options === 'object') ? options : {};
+  const isSegBreak = Boolean((opts.segBreak || state.recording.pendingSegmentBreak) && state.recording.points && state.recording.points.length > 0);
 
-  if (last) {
+  if (last && !isSegBreak) {
     if (Math.abs(now - (last.time || 0)) < 1500) {
       return;
     }
     const distKm = calculateDistance(last.lat, last.lon, lat, lon);
-    // Filtrage anti-bruit : ignorer les micros-déplacements < 5m
-    if (distKm < 0.005) {
+    // Filtrage anti-bruit adaptatif (min 4 m / 0.45 * précision)
+    const minStepKm = Math.max(0.004, (typeof accuracy === 'number' && !isNaN(accuracy)) ? (accuracy * 0.45) / 1000 : 0.005);
+    if (distKm < minStepKm) {
       return;
     }
     // Filtrage anti-saut GPS aberrants (> 22 km/h en randonnée)
@@ -4520,12 +4719,19 @@ function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null, sour
 
     if (typeof ele === 'number' && typeof last.ele === 'number' && !isNaN(ele) && !isNaN(last.ele)) {
       const dEle = ele - last.ele;
-      if (dEle >= 1.0) {
+      if (dEle >= RECORDING_ELE_HYSTERESIS_M) {
         state.recording.eleGain = (state.recording.eleGain || 0) + dEle;
-      } else if (dEle <= -1.0) {
+      } else if (dEle <= -RECORDING_ELE_HYSTERESIS_M) {
         state.recording.eleLoss = (state.recording.eleLoss || 0) + Math.abs(dEle);
       }
     }
+  }
+
+  let mslFlag;
+  if (typeof opts.msl === 'boolean') {
+    mslFlag = opts.msl;
+  } else if (source === 'web' && opts.fromBrowserGps === true && typeof navigator !== 'undefined') {
+    mslFlag = !/Android/i.test(navigator.userAgent || '');
   }
 
   const eleVal = (typeof ele === 'number' && !isNaN(ele)) ? Math.round(ele * 10) / 10 : null;
@@ -4537,6 +4743,12 @@ function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null, sour
     time: now,
     src: source === 'native' ? 'native' : 'web'
   };
+  if (typeof accuracy === 'number' && !isNaN(accuracy)) point.acc = accuracy;
+  if (typeof mslFlag === 'boolean') point.msl = mslFlag;
+  if (isSegBreak) {
+    point.segBreak = true;
+    state.recording.pendingSegmentBreak = false;
+  }
 
   if (!state.recording.points) {
     state.recording.points = [];
@@ -4544,12 +4756,15 @@ function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null, sour
   state.recording.points.push(point);
   state.recording.lastPoint = point;
 
-  // Mise à jour de la polyligne Leaflet sur la carte
-  if (state.map) {
+  if (state.recording.points.length >= 3 || isSegBreak) {
+    applyRecomputedRecordingState(recomputeRecordedTrackMetrics(state.recording.points));
+  } else if (state.map) {
+    const segments = buildRecordedTrackSegments(state.recording.points);
+    const geom = segments.length === 1 ? segments[0] : segments;
     if (state.recording.layer) {
-      state.recording.layer.addLatLng([lat, lon]);
-    } else {
-      state.recording.layer = L.polyline([[lat, lon]], {
+      state.recording.layer.setLatLngs(geom);
+    } else if (segments.length > 0) {
+      state.recording.layer = L.polyline(geom, {
         color: '#f43f5e',
         weight: 4,
         opacity: 0.9,
@@ -4557,10 +4772,6 @@ function addPointToRecordedTrack(lat, lon, ele, timestamp, accuracy = null, sour
         lineCap: 'round'
       }).addTo(state.map);
     }
-  }
-
-  if (state.recording.points.length >= 3) {
-    applyRecomputedRecordingState(recomputeRecordedTrackMetrics(state.recording.points));
   }
 
   updateRecorderUI();
@@ -4729,9 +4940,12 @@ function escapeXml(str) {
     .replace(/'/g, '&apos;');
 }
 
-async function exportRecordedGpx() {
+async function exportRecordedGpx(options = {}) {
   syncNativeRecordedPoints();
   if (state.recording && Array.isArray(state.recording.points) && state.recording.points.length > 0) {
+    try {
+      await recalibrateRecordedTrackWithIgnMnt(state.recording.points, options);
+    } catch (e) {}
     applyRecomputedRecordingState(recomputeRecordedTrackMetrics(state.recording.points));
     updateRecorderUI();
     saveRecordedTrackToStorage();
@@ -4841,6 +5055,10 @@ async function exportRecordedGpx() {
 
     for (let i = 0; i < points.length; i++) {
       const pt = points[i];
+      if (pt.segBreak && i > 0) {
+        gpxXml += `    </trkseg>\n`;
+        gpxXml += `    <trkseg>\n`;
+      }
       const latStr = Number(pt.lat).toFixed(6);
       const lonStr = Number(pt.lon).toFixed(6);
       gpxXml += `      <trkpt lat="${latStr}" lon="${lonStr}">\n`;
@@ -4965,6 +5183,7 @@ function resetTrackRecording() {
     eleLoss: 0,
     lastPoint: null,
     lastNativePointAt: null,
+    pendingSegmentBreak: false,
     layer: null,
     startMarker: null
   };
@@ -5018,13 +5237,14 @@ function loadRecordedTrackFromStorage() {
     state.recording.points = data.points;
     state.recording.lastPoint = data.points.length > 0 ? data.points[data.points.length - 1] : null;
 
-    // Restaurer le tracé Leaflet sur la carte si disponible
+    // Restaurer le tracé Leaflet sur la carte si disponible (multi-segments si pause/reprise)
     if (state.map && state.recording.points.length > 0) {
-      const latlngs = state.recording.points.map(p => [p.lat, p.lon]);
+      const segments = buildRecordedTrackSegments(state.recording.points);
+      const geom = segments.length === 1 ? segments[0] : segments;
       if (state.recording.layer) {
-        state.recording.layer.setLatLngs(latlngs);
-      } else {
-        state.recording.layer = L.polyline(latlngs, {
+        state.recording.layer.setLatLngs(geom);
+      } else if (segments.length > 0) {
+        state.recording.layer = L.polyline(geom, {
           color: '#f43f5e',
           weight: 4,
           opacity: 0.9,
@@ -7073,7 +7293,7 @@ function startGpsWatch(useHighAccuracy = true) {
 
     // Enregistrement de trace GPS en direct (priorité source native 1.4.27+ pour éviter entrelacement/sauts)
     if (state.recording && state.recording.isActive && !state.recording.isPaused && shouldAllowWebFallbackPoint()) {
-      addPointToRecordedTrack(lat, lon, state.myUser.ele, now, pos.coords.accuracy, 'web');
+      addPointToRecordedTrack(lat, lon, state.myUser.ele, now, pos.coords.accuracy, 'web', { fromBrowserGps: true });
     }
 
     try {
@@ -10651,7 +10871,7 @@ function resyncRealtimeOnResume() {
           state.lastGpsPos = { lat: pos.coords.latitude, lon: pos.coords.longitude };
           state.lastGpsTimestamp = Date.now();
           if (state.recording && state.recording.isActive && !state.recording.isPaused && shouldAllowWebFallbackPoint()) {
-            addPointToRecordedTrack(pos.coords.latitude, pos.coords.longitude, state.myUser.ele, state.lastGpsTimestamp, pos.coords.accuracy, 'web');
+            addPointToRecordedTrack(pos.coords.latitude, pos.coords.longitude, state.myUser.ele, state.lastGpsTimestamp, pos.coords.accuracy, 'web', { fromBrowserGps: true });
           }
           broadcastMyPosition(true);
         },
@@ -12754,7 +12974,7 @@ function bootApp() {
       if (window.AndroidBridge && typeof window.AndroidBridge.getVersionName === 'function') {
         vEl.textContent = 'v' + window.AndroidBridge.getVersionName().split(' ')[0];
       } else {
-        vEl.textContent = 'v1.4.27';
+        vEl.textContent = 'v1.4.28';
       }
     }
   } catch(e) {}
@@ -14816,6 +15036,9 @@ window.getDeviceModelName = getDeviceModelName;
 window.buildBatteryExportCanvas = buildBatteryExportCanvas;
 window.syncNativeRecordedPoints = syncNativeRecordedPoints;
 window.recomputeRecordedTrackMetrics = recomputeRecordedTrackMetrics;
+window.estimateGeoidUndulationMeters = estimateGeoidUndulationMeters;
+window.recalibrateRecordedTrackWithIgnMnt = recalibrateRecordedTrackWithIgnMnt;
+window.buildRecordedTrackSegments = buildRecordedTrackSegments;
 window.syncNativeRecordingState = syncNativeRecordingState;
 window.hasNativeTrackRecorder = hasNativeTrackRecorder;
 window.MAX_RECORDING_SPEED_KMH = MAX_RECORDING_SPEED_KMH;

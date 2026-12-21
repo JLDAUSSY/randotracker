@@ -49,9 +49,11 @@ public class RandoGpsForegroundService extends Service {
     public static final int NOTIFICATION_ID = 2026;
     public static final String PREFS_NAME = "randotracker_config";
     public static final String ACTION_STOP_SERVICE = "fr.jldaussy.randotracker.ACTION_STOP_SERVICE";
-    public static final float MAX_RECORDING_ACCURACY_METERS = 45.0f;
+    public static final float MAX_RECORDING_ACCURACY_METERS = 25.0f;
+    public static final double MAX_RECORDING_SPEED_MPS = 6.5;
     private static final String RECORD_FILE_NAME = "native_recorded_points.jsonl";
     private static final Object RECORD_LOCK = new Object();
+    private static volatile RandoGpsForegroundService activeInstance = null;
     
     private static volatile String activeRoom = "RANDO-2026";
     private static volatile String activeUserId = "";
@@ -62,6 +64,7 @@ public class RandoGpsForegroundService extends Service {
     private static volatile boolean activeIsSos = false;
     private static volatile boolean nativeRecordingActive = false;
     private static volatile boolean nativeRecordingPaused = false;
+    private static volatile boolean pendingNewSegment = false;
     private static volatile double lastRecLat = Double.NaN;
     private static volatile double lastRecLon = Double.NaN;
     private static volatile long lastRecTime = 0L;
@@ -80,6 +83,10 @@ public class RandoGpsForegroundService extends Service {
     private LocationManager locationManager;
     private PowerManager.WakeLock wakeLock;
     private LocationListener locationListener;
+    private Object nativeAltitudeConverter = null;
+    private long currentGpsInterval = -1L;
+    private float currentGpsMinDistance = -1.0f;
+    private boolean locationUpdatesRegistered = false;
     private MqttClient mqttClient;
     private MqttCallback nativeMqttCallback;
     private long lastNativeBroadcastTime = 0L;
@@ -113,6 +120,7 @@ public class RandoGpsForegroundService extends Service {
         if (role != null && !role.trim().isEmpty()) activeUserRole = role.trim();
         if (color != null && !color.trim().isEmpty()) activeUserColor = color.trim();
         if (icon != null && !icon.trim().isEmpty()) activeUserIcon = icon.trim();
+        boolean prevSos = activeIsSos;
         activeIsSos = isSos;
 
         if (context != null) {
@@ -131,11 +139,18 @@ public class RandoGpsForegroundService extends Service {
                 e.printStackTrace();
             }
         }
+        if (prevSos != activeIsSos) {
+            RandoGpsForegroundService inst = activeInstance;
+            if (inst != null) {
+                inst.refreshLocationUpdatesAsync();
+            }
+        }
     }
 
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
         trackingStartTime = System.currentTimeMillis();
         autoStopHandler.postDelayed(autoStopRunnable, MAX_TRACKING_DURATION_MS);
         loadSavedConfig();
@@ -175,12 +190,18 @@ public class RandoGpsForegroundService extends Service {
     }
 
     public static void setNativeRecordingState(Context context, boolean active, boolean paused) {
+        boolean wasActive = nativeRecordingActive;
+        boolean wasPaused = nativeRecordingPaused;
         nativeRecordingActive = active;
         nativeRecordingPaused = paused;
+        if (active && !paused && (!wasActive || wasPaused) && !Double.isNaN(lastRecLat)) {
+            pendingNewSegment = true;
+        }
         if (!active) {
             lastRecLat = Double.NaN;
             lastRecLon = Double.NaN;
             lastRecTime = 0L;
+            pendingNewSegment = false;
         }
         if (context != null) {
             try {
@@ -193,6 +214,10 @@ public class RandoGpsForegroundService extends Service {
                 e.printStackTrace();
             }
         }
+        RandoGpsForegroundService inst = activeInstance;
+        if (inst != null) {
+            inst.refreshLocationUpdatesAsync();
+        }
     }
 
     public static void clearNativeRecordedPoints(Context context) {
@@ -200,6 +225,7 @@ public class RandoGpsForegroundService extends Service {
             lastRecLat = Double.NaN;
             lastRecLon = Double.NaN;
             lastRecTime = 0L;
+            pendingNewSegment = false;
             if (context != null) {
                 try {
                     File file = new File(context.getFilesDir(), RECORD_FILE_NAME);
@@ -244,10 +270,11 @@ public class RandoGpsForegroundService extends Service {
 
     private void recordNativeLocationPoint(Location loc) {
         if (!nativeRecordingActive || nativeRecordingPaused || loc == null) return;
-        if (!loc.hasAccuracy() || loc.getAccuracy() <= 0f || loc.getAccuracy() > MAX_RECORDING_ACCURACY_METERS) {
+        // Enregistrement GPX 100% satellite GPS uniquement (exclusion totale Wi-Fi/4G NETWORK_PROVIDER)
+        if (!LocationManager.GPS_PROVIDER.equals(loc.getProvider())) {
             return;
         }
-        if (LocationManager.NETWORK_PROVIDER.equals(loc.getProvider()) && loc.getAccuracy() > 25.0f) {
+        if (!loc.hasAccuracy() || loc.getAccuracy() <= 0f || loc.getAccuracy() > MAX_RECORDING_ACCURACY_METERS) {
             return;
         }
         double lat = loc.getLatitude();
@@ -256,15 +283,22 @@ public class RandoGpsForegroundService extends Service {
 
         long now = loc.getTime() > 0L ? loc.getTime() : System.currentTimeMillis();
         synchronized (RECORD_LOCK) {
-            if (!Double.isNaN(lastRecLat) && !Double.isNaN(lastRecLon)) {
+            boolean isSegStart = pendingNewSegment;
+            if (!isSegStart && !Double.isNaN(lastRecLat) && !Double.isNaN(lastRecLon)) {
                 float[] res = new float[1];
                 Location.distanceBetween(lastRecLat, lastRecLon, lat, lon, res);
                 float distM = res[0];
-                if (distM < 5.0f) {
+                // Pas adaptatif selon la précision courante pour limiter la dérive en ville
+                float minStepM = Math.max(4.0f, loc.getAccuracy() * 0.45f);
+                if (distM < minStepM) {
+                    return;
+                }
+                // Anti-gribouillis à l'arrêt
+                if (loc.hasSpeed() && loc.getSpeed() < 0.35f && distM < Math.max(10.0f, loc.getAccuracy() * 0.85f)) {
                     return;
                 }
                 double dtSec = (now - lastRecTime) / 1000.0;
-                if (lastRecTime > 0L && dtSec > 0.0 && dtSec < 60.0 && (distM / dtSec) > 35.0) {
+                if (lastRecTime > 0L && dtSec > 0.0 && dtSec < 120.0 && (distM / dtSec) > MAX_RECORDING_SPEED_MPS) {
                     return;
                 }
             }
@@ -274,9 +308,32 @@ public class RandoGpsForegroundService extends Service {
                 ptObj.put("lat", lat);
                 ptObj.put("lon", lon);
                 if (loc.hasAltitude()) {
-                    ptObj.put("ele", Math.round(loc.getAltitude() * 10.0) / 10.0);
+                    double eleMeters = loc.getAltitude();
+                    boolean isMsl = false;
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        try {
+                            if (!loc.hasMslAltitude()) {
+                                if (nativeAltitudeConverter == null) {
+                                    nativeAltitudeConverter = new android.location.altitude.AltitudeConverter();
+                                }
+                                ((android.location.altitude.AltitudeConverter) nativeAltitudeConverter)
+                                    .addMslAltitudeToLocation(getApplicationContext(), loc);
+                            }
+                            if (loc.hasMslAltitude()) {
+                                eleMeters = loc.getMslAltitudeMeters();
+                                isMsl = true;
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                    ptObj.put("ele", Math.round(eleMeters * 10.0) / 10.0);
+                    ptObj.put("msl", isMsl);
                 } else {
                     ptObj.put("ele", JSONObject.NULL);
+                    ptObj.put("msl", false);
+                }
+                if (isSegStart) {
+                    ptObj.put("seg", true);
+                    pendingNewSegment = false;
                 }
                 ptObj.put("time", now);
                 ptObj.put("acc", Math.round(loc.getAccuracy() * 10.0) / 10.0);
@@ -460,17 +517,39 @@ public class RandoGpsForegroundService extends Service {
             public void onProviderDisabled(String provider) {}
         };
 
+        configureLocationUpdates();
+    }
+
+    private void refreshLocationUpdatesAsync() {
+        autoStopHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                configureLocationUpdates();
+            }
+        });
+    }
+
+    private synchronized void configureLocationUpdates() {
+        if (locationManager == null || locationListener == null || !hasLocationPermission()) return;
+        boolean highPrecisionRec = nativeRecordingActive && !nativeRecordingPaused;
+        // Cadence dédiée 2s / 0m uniquement en enregistrement actif (évite le décrochage GNSS entre immeubles)
+        long gpsInterval = highPrecisionRec ? 2000L : (activeIsSos ? 3500L : 8000L);
+        float minDistance = (highPrecisionRec || activeIsSos) ? 0.0f : 8.0f;
+        if (locationUpdatesRegistered && currentGpsInterval == gpsInterval && currentGpsMinDistance == minDistance) {
+            return;
+        }
         try {
-            // GNSS Duty-Cycling 3.5s dans Foreground Service (cadence d'urgence 3500L ou adaptative 8000L marche)
-            // Heartbeat adaptatif 45s à l'arrêt dans Foreground Service (45000L)
-            long gpsInterval = activeIsSos ? 3500L : 8000L;
-            float minDistance = activeIsSos ? 0.0f : 8.0f;
+            try { locationManager.removeUpdates(locationListener); } catch (Exception ignored) {}
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsInterval, minDistance, locationListener);
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsInterval, minDistance, locationListener, android.os.Looper.getMainLooper());
             }
+            // NETWORK_PROVIDER conservé uniquement en secours partage groupe (jamais enregistré dans le GPX)
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 45000L, 0.0f, locationListener);
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 45000L, 0.0f, locationListener, android.os.Looper.getMainLooper());
             }
+            currentGpsInterval = gpsInterval;
+            currentGpsMinDistance = minDistance;
+            locationUpdatesRegistered = true;
         } catch (SecurityException se) {
             se.printStackTrace();
         }
@@ -529,7 +608,13 @@ public class RandoGpsForegroundService extends Service {
                 userObj.put("icon", activeUserIcon);
                 userObj.put("lat", loc.getLatitude());
                 userObj.put("lon", loc.getLongitude());
-                userObj.put("ele", loc.hasAltitude() ? loc.getAltitude() : 0.0);
+                double broadcastEle = 0.0;
+                if (Build.VERSION.SDK_INT >= 34 && loc.hasMslAltitude()) {
+                    broadcastEle = loc.getMslAltitudeMeters();
+                } else if (loc.hasAltitude()) {
+                    broadcastEle = loc.getAltitude();
+                }
+                userObj.put("ele", broadcastEle);
                 userObj.put("speed", (double) speedKmh);
                 userObj.put("heading", (double) (loc.hasBearing() ? loc.getBearing() : 0.0f));
                 userObj.put("battery", getNativeBatteryLevel());
@@ -664,12 +749,17 @@ public class RandoGpsForegroundService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        configureLocationUpdates();
         return START_STICKY;
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
+        activeInstance = null;
+        locationUpdatesRegistered = false;
+        currentGpsInterval = -1L;
+        currentGpsMinDistance = -1.0f;
         if (autoStopHandler != null && autoStopRunnable != null) {
             autoStopHandler.removeCallbacks(autoStopRunnable);
         }
